@@ -24,7 +24,9 @@ class Job(BaseModel):
     
     # Status tracking
     is_new: bool = True
-    status: str = "new"  # "new", "viewed", "applied", "archived"
+    status: str = "new"  # "new", "pending", "applied", "archived"
+    applied_at: Optional[str] = None
+    notes: Optional[str] = None
 
 class CompanyConfig(BaseModel):
     name: str

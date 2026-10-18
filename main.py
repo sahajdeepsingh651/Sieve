@@ -47,7 +47,26 @@ def main():
     # Command: urls
     urls_parser = subparsers.add_parser("urls", help="Output plain text URLs of top jobs for piping into Firefox")
     urls_parser.add_argument("-l", "--limit", type=int, default=10, help="Number of URLs to output (default: 10)")
-    urls_parser.add_argument("--min-score", type=float, default=55.0, help="Minimum score threshold (default: 55)")
+    # Command: track
+    subparsers.add_parser("track", help="View your job application pipeline (New, Pending, Applied, Archived)")
+
+    # Command: apply
+    apply_parser = subparsers.add_parser("apply", help="Mark a job posting as applied")
+    apply_parser.add_argument("identifier", help="Job ID, URL, or company/title keyword")
+    apply_parser.add_argument("-n", "--notes", help="Optional note (e.g. 'Applied with tailored resume v2')")
+
+    # Command: pending
+    pending_parser = subparsers.add_parser("pending", help="Mark a job posting as pending review")
+    pending_parser.add_argument("identifier", help="Job ID, URL, or company/title keyword")
+    pending_parser.add_argument("-n", "--notes", help="Optional note")
+
+    # Command: archive
+    archive_parser = subparsers.add_parser("archive", help="Archive/skip a job posting")
+    archive_parser.add_argument("identifier", help="Job ID, URL, or company/title keyword")
+
+    # Command: applied
+    applied_parser = subparsers.add_parser("applied", help="List all submitted job applications")
+    applied_parser.add_argument("-l", "--limit", type=int, default=50, help="Number of records to show (default: 50)")
 
     # Command: profile
     subparsers.add_parser("profile", help="Display candidate profile and parsed resume capabilities")
@@ -142,6 +161,103 @@ def main():
             top_ranked_jobs=len(jobs)
         )
         reporter.display_terminal_summary(dummy_summary, jobs)
+
+    elif args.command == "track":
+        from rich.console import Console
+        from rich.table import Table
+        from rich.panel import Panel
+        console = Console()
+        storage = JobStorage()
+        counts = storage.get_status_counts()
+        
+        console.print(Panel(
+            f"[bold cyan]Total Jobs Monitored:[/bold cyan] {counts['total']}  |  "
+            f"[bold blue]🆕 New / Unviewed:[/bold blue] {counts['new']}  |  "
+            f"[bold yellow]⏳ Pending Review:[/bold yellow] {counts['pending']}  |  "
+            f"[bold green]🎯 Applied:[/bold green] {counts['applied']}  |  "
+            f"[dim]📁 Archived:[/dim] {counts['archived']}",
+            title="📊 Application Tracking Pipeline",
+            border_style="bright_blue"
+        ))
+        
+        pending_jobs = storage.get_jobs_by_status("pending", limit=20)
+        if pending_jobs:
+            p_table = Table(title="⏳ Jobs Pending Review (Saved to Apply)", border_style="yellow")
+            p_table.add_column("Company", style="cyan", width=16)
+            p_table.add_column("Role Title", style="white", width=34)
+            p_table.add_column("Location", style="yellow", width=20)
+            p_table.add_column("Notes", style="dim", width=24)
+            p_table.add_column("Apply Link", style="blue")
+            for j in pending_jobs:
+                p_table.add_row(j.company, j.title, j.location or "Global", j.notes or "-", f"[link={j.url}]Open[/link]")
+            console.print(p_table)
+            
+        applied_jobs = storage.get_jobs_by_status("applied", limit=20)
+        if applied_jobs:
+            a_table = Table(title="🎯 Applied Applications", border_style="green")
+            a_table.add_column("Applied Date", style="bold green", width=18)
+            a_table.add_column("Company", style="cyan", width=16)
+            a_table.add_column("Role Title", style="white", width=34)
+            a_table.add_column("Location", style="yellow", width=20)
+            a_table.add_column("Notes", style="dim", width=24)
+            a_table.add_column("Link", style="blue")
+            for j in applied_jobs:
+                a_table.add_row(j.applied_at or "Recent", j.company, j.title, j.location or "Global", j.notes or "-", f"[link={j.url}]View[/link]")
+            console.print(a_table)
+
+    elif args.command == "apply":
+        storage = JobStorage()
+        matches = storage.update_status(args.identifier, "applied", notes=args.notes)
+        if not matches:
+            print(f"❌ No jobs found matching '{args.identifier}'")
+        elif len(matches) == 1:
+            j = matches[0]
+            print(f"✅ Marked as APPLIED: [{j.company}] {j.title}")
+            print(f"   Applied Timestamp: {j.applied_at}")
+            if j.notes:
+                print(f"   Notes: {j.notes}")
+        else:
+            print(f"✅ Updated {len(matches)} matching jobs to APPLIED:")
+            for j in matches[:5]:
+                print(f"   • [{j.id}] {j.company} - {j.title}")
+
+    elif args.command == "pending":
+        storage = JobStorage()
+        matches = storage.update_status(args.identifier, "pending", notes=args.notes)
+        if not matches:
+            print(f"❌ No jobs found matching '{args.identifier}'")
+        else:
+            for j in matches:
+                print(f"⏳ Marked as PENDING REVIEW: [{j.company}] {j.title}")
+
+    elif args.command == "archive":
+        storage = JobStorage()
+        matches = storage.update_status(args.identifier, "archived")
+        if not matches:
+            print(f"❌ No jobs found matching '{args.identifier}'")
+        else:
+            for j in matches:
+                print(f"📁 Archived: [{j.company}] {j.title}")
+
+    elif args.command == "applied":
+        from rich.console import Console
+        from rich.table import Table
+        console = Console()
+        storage = JobStorage()
+        applied_jobs = storage.get_jobs_by_status("applied", limit=args.limit)
+        if not applied_jobs:
+            print("ℹ️ No jobs currently marked as applied. To mark a job, run: python main.py apply <id_or_keyword>")
+            return
+        table = Table(title="🎯 Applied Applications", border_style="green")
+        table.add_column("Applied Date", style="bold green", width=18)
+        table.add_column("Company", style="cyan", width=16)
+        table.add_column("Role Title", style="white")
+        table.add_column("Location", style="yellow", width=18)
+        table.add_column("Notes", style="dim")
+        table.add_column("Link", style="blue")
+        for j in applied_jobs:
+            table.add_row(j.applied_at or "Recent", j.company, j.title, j.location or "Global", j.notes or "-", f"[link={j.url}]View[/link]")
+        console.print(table)
 
     elif args.command == "profile":
         from analyzer.resume_parser import ResumeParser
