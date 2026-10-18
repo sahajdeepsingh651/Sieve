@@ -88,12 +88,13 @@ class ResumeParser:
             # High value skills extracted directly from Sahaj's resume
             "skills": sorted(list(set(languages + techs))),
             
-            # Locations: Bangalore, Pune, Hyderabad, Nashik, Chennai, Mumbai, Delhi, Remote/Global
+            # Locations: Bangalore, Pune, Hyderabad, Nashik, Mumbai, Delhi, Remote/Global (Chennai removed per preference)
             "preferred_locations": [
                 "bengaluru", "bangalore", "pune", "mumbai", "hyderabad",
-                "nashik", "chennai", "noida", "gurgaon", "delhi", "india",
+                "nashik", "noida", "gurgaon", "delhi", "india",
                 "remote", "hybrid"
             ],
+            "excluded_locations": ["chennai"],
             
             # Negative keywords (sales, hr, non-tech)
             "negative_keywords": [
@@ -126,6 +127,7 @@ class ResumeParser:
             ],
             "skills": ["go", "python", "grpc", "fastapi", "kubernetes", "docker", "redis", "postgresql", "linux"],
             "preferred_locations": ["bengaluru", "bangalore", "pune", "mumbai", "hyderabad", "india"],
+            "excluded_locations": ["chennai"],
             "negative_keywords": ["sales", "recruiter", "marketing", "hr", "unpaid"],
             "min_score_threshold": 55.0,
             "top_tier_score_threshold": 75.0

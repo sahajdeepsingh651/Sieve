@@ -117,6 +117,8 @@ def main():
         table.add_row("Target Roles", ", ".join(prof.get("target_roles", [])[:8]) + "...")
         table.add_row("Blocked Senior Roles", ", ".join(prof.get("blocked_senior_titles", [])[:8]) + "...")
         table.add_row("Target Locations", ", ".join(prof.get("preferred_locations", [])))
+        if prof.get("excluded_locations"):
+            table.add_row("Excluded Locations", ", ".join(prof.get("excluded_locations", [])))
         console.print(table)
 
     elif args.command == "companies":

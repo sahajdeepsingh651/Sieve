@@ -73,9 +73,11 @@ DEFAULT_TARGET_PROFILE = {
     # Preferred tech locations (offline / in-office / hybrid / remote treated equally)
     "preferred_locations": [
         "bengaluru", "bangalore", "pune", "mumbai", "hyderabad",
-        "nashik", "chennai", "noida", "gurgaon", "delhi", "india",
+        "nashik", "noida", "gurgaon", "delhi", "india",
         "remote", "hybrid"
     ],
+    # Excluded locations (removed per candidate preference)
+    "excluded_locations": ["chennai"],
     # Negative keywords (penalized or excluded)
     "negative_keywords": [
         "sales executive", "account executive", "marketing manager",

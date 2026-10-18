@@ -17,6 +17,7 @@ class JobScorer:
         self.blocked_senior_titles = [s.lower() for s in self.profile.get("blocked_senior_titles", [])]
         self.skills = [s.lower() for s in self.profile.get("skills", [])]
         self.preferred_locations = [l.lower() for l in self.profile.get("preferred_locations", [])]
+        self.excluded_locations = [l.lower() for l in self.profile.get("excluded_locations", ["chennai"])]
         self.negative_keywords = [n.lower() for n in self.profile.get("negative_keywords", [])]
         self.min_threshold = self.profile.get("min_score_threshold", 55.0)
         self.top_tier_threshold = self.profile.get("top_tier_score_threshold", 75.0)
@@ -27,6 +28,11 @@ class JobScorer:
         self.target_roles = [r.lower() for r in self.profile.get("target_roles", [])]
         self.blocked_senior_titles = [s.lower() for s in self.profile.get("blocked_senior_titles", [])]
         self.skills = [s.lower() for s in self.profile.get("skills", [])]
+        self.preferred_locations = [l.lower() for l in self.profile.get("preferred_locations", [])]
+        self.excluded_locations = [l.lower() for l in self.profile.get("excluded_locations", ["chennai"])]
+        self.negative_keywords = [n.lower() for n in self.profile.get("negative_keywords", [])]
+        self.min_threshold = self.profile.get("min_score_threshold", 55.0)
+        self.top_tier_threshold = self.profile.get("top_tier_score_threshold", 75.0)
 
     def analyze_and_rank(self, job: Job, company_multiplier: float = 1.0) -> Job:
         """
@@ -47,6 +53,7 @@ class JobScorer:
         # -------------------------------------------------------------
         # 1. Senior Role Blocker (Strict filter for 1.5 yrs experience)
         # -------------------------------------------------------------
+        # Check explicit senior terms (senior, staff, lead, principal, etc.)
         for senior_term in self.blocked_senior_titles:
             pattern = r'\b' + re.escape(senior_term) + r'\b'
             if re.search(pattern, title_lower):
@@ -55,6 +62,20 @@ class JobScorer:
                 job.seniority = "Senior / Ineligible"
                 job.summary_reasons = [f"Excluded: Requires Senior/Lead experience '{senior_term}' (User has 1.5 yrs experience)"]
                 return job
+
+        # Check higher-level numerals (II, III, IV, V, 2, 3, etc.)
+        level_pattern = re.compile(
+            r"\b(sde|engineer|developer|scientist|specialist|tse|mts|analyst)\s*[-_,]?\s*(ii|iii|iv|v|2|3|4|5)\b"
+            r"|\b(ii|iii|iv|v)\b",
+            re.IGNORECASE
+        )
+        level_match = level_pattern.search(title_lower)
+        if level_match:
+            job.score = 15.0
+            job.tier = "LOW_MATCH"
+            job.seniority = "Senior / Ineligible"
+            job.summary_reasons = [f"Excluded: Higher-level role '{level_match.group()}' (User has 1.5 yrs experience, targeting SDE-1)"]
+            return job
 
         # -------------------------------------------------------------
         # 2. Non-Technical / Spam Filter Check
@@ -134,12 +155,26 @@ class JobScorer:
         # -------------------------------------------------------------
         # 7. Location Relevance (0 - 10 points) - NO REMOTE BIAS
         # -------------------------------------------------------------
-        # User specified: "remove the remote option, i am fine if it is offline, i dont want u to prefer that"
+        # User specified:
+        # - "remove the remote option, i am fine if it is offline, i dont want u to prefer that"
+        # - "remove chennai from the prefeerred location"
         # Offline/in-office and hybrid are treated with equal high merit as remote.
-        loc_score = 7.0
-        if any(p in loc_lower for p in self.preferred_locations):
+        # Excluded locations (Chennai) do not receive target location bonus and are deprioritized.
+        is_excluded = any(ex in loc_lower for ex in self.excluded_locations)
+        has_preferred_hub = any(
+            p in loc_lower for p in self.preferred_locations if p not in ["india", "remote", "hybrid"]
+        )
+        is_remote_or_hybrid = any(r in loc_lower for r in ["remote", "hybrid"])
+
+        if is_excluded and not (has_preferred_hub or is_remote_or_hybrid):
+            # Location is exclusively in an excluded city (e.g. Chennai)
+            loc_score = 3.0
+            reasons.append(f"Non-preferred location ({job.location})")
+        elif any(p in loc_lower for p in self.preferred_locations):
             loc_score = 10.0
             reasons.append(f"Target location ({job.location})")
+        else:
+            loc_score = 7.0
         breakdown["location_relevance"] = loc_score
 
         # Total score calculation
