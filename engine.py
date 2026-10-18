@@ -75,8 +75,8 @@ class CrawlEngine:
         # Record run in database
         self.storage.record_run(summary)
 
-        # Generate daily report
-        report_path = self.reporter.generate_markdown_report(summary, top_jobs)
+        # Generate daily reports (Markdown, interactive HTML dashboard, and links list)
+        reports = self.reporter.generate_all_reports(summary, top_jobs)
         self.reporter.display_terminal_summary(summary, top_jobs)
 
         logger.info(f"Run completed. Scanned: {summary.total_jobs_scanned}, New: {new_count}, Top matches: {len(top_jobs)}")

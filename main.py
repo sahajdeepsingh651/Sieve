@@ -38,6 +38,17 @@ def main():
     search_parser.add_argument("keyword", help="Search keyword (e.g., 'distributed', 'rust', 'kafka')")
     search_parser.add_argument("-l", "--limit", type=int, default=20, help="Number of search results (default: 20)")
 
+    # Command: open
+    open_parser = subparsers.add_parser("open", help="Launch top matching jobs directly in Firefox or browser tabs")
+    open_parser.add_argument("-l", "--limit", type=int, default=10, help="Number of jobs to open in tabs (default: 10)")
+    open_parser.add_argument("--html", action="store_true", help="Open the interactive HTML dashboard instead of individual tabs")
+    open_parser.add_argument("--min-score", type=float, default=55.0, help="Minimum score threshold (default: 55)")
+
+    # Command: urls
+    urls_parser = subparsers.add_parser("urls", help="Output plain text URLs of top jobs for piping into Firefox")
+    urls_parser.add_argument("-l", "--limit", type=int, default=10, help="Number of URLs to output (default: 10)")
+    urls_parser.add_argument("--min-score", type=float, default=55.0, help="Minimum score threshold (default: 55)")
+
     # Command: profile
     subparsers.add_parser("profile", help="Display candidate profile and parsed resume capabilities")
 
@@ -73,7 +84,48 @@ def main():
             new_jobs_found=len([j for j in jobs if j.is_new]),
             top_ranked_jobs=len(jobs)
         )
+        reports = reporter.generate_all_reports(dummy_summary, jobs)
         reporter.display_terminal_summary(dummy_summary, jobs)
+        print("\n📄 Generated Reports & Quick Launchers:")
+        print(f"  • HTML Dashboard : firefox {reports['html']}")
+        print(f"  • Markdown Report: {reports['markdown']}")
+        print(f"  • Top Links List : {reports['links']}")
+
+    elif args.command == "open":
+        import subprocess
+        storage = JobStorage()
+        reporter = DigestReporter()
+        jobs = storage.get_top_jobs(limit=args.limit, min_score=args.min_score)
+        if not jobs:
+            print("❌ No matching jobs found.")
+            return
+
+        from models import CrawlSummary
+        from datetime import datetime
+        dummy_summary = CrawlSummary(
+            run_id="open",
+            started_at=datetime.now().isoformat(),
+            total_companies=len(COMPANIES),
+            successful_companies=len(COMPANIES),
+            total_jobs_scanned=len(jobs),
+            top_ranked_jobs=len(jobs)
+        )
+        reports = reporter.generate_all_reports(dummy_summary, jobs)
+
+        if args.html:
+            print(f"🌐 Launching interactive HTML dashboard in Firefox: {reports['html']}")
+            subprocess.Popen(["firefox", reports["html"]])
+        else:
+            urls = [j.url for j in jobs[:args.limit] if j.url]
+            print(f"🚀 Opening {len(urls)} job postings directly in Firefox tabs...")
+            subprocess.Popen(["firefox"] + urls)
+
+    elif args.command == "urls":
+        storage = JobStorage()
+        jobs = storage.get_top_jobs(limit=args.limit, min_score=args.min_score)
+        for j in jobs:
+            if j.url:
+                print(j.url)
 
     elif args.command == "search":
         storage = JobStorage()
