@@ -38,6 +38,9 @@ def main():
     search_parser.add_argument("keyword", help="Search keyword (e.g., 'distributed', 'rust', 'kafka')")
     search_parser.add_argument("-l", "--limit", type=int, default=20, help="Number of search results (default: 20)")
 
+    # Command: profile
+    subparsers.add_parser("profile", help="Display candidate profile and parsed resume capabilities")
+
     # Command: companies
     subparsers.add_parser("companies", help="List all 30 monitored tech companies and crawler types")
 
@@ -87,6 +90,34 @@ def main():
             top_ranked_jobs=len(jobs)
         )
         reporter.display_terminal_summary(dummy_summary, jobs)
+
+    elif args.command == "profile":
+        from analyzer.resume_parser import ResumeParser
+        from rich.console import Console
+        from rich.panel import Panel
+        from rich.table import Table
+        console = Console()
+        parser = ResumeParser()
+        prof = parser.get_candidate_profile()
+        
+        console.print(Panel(
+            f"[bold cyan]Candidate:[/bold cyan] {prof.get('name', 'Sahaj Deep Singh')}\n"
+            f"[bold cyan]Experience Level:[/bold cyan] {prof.get('experience_level', '1 year 5 months')}\n"
+            f"[bold cyan]Resume Path:[/bold cyan] {parser.resume_path}\n"
+            f"[bold cyan]File Status:[/bold cyan] {'[green]Loaded & Active[/green]' if os.path.exists(parser.resume_path) else '[red]File Not Found[/red]'}\n"
+            f"[bold cyan]Remote Preference:[/bold cyan] Neutral (Offline / In-Office / Hybrid welcomed equally)",
+            title="👤 Candidate Profile & Capabilities",
+            border_style="bright_blue"
+        ))
+        
+        table = Table(title="Detected Core Stack & Target Roles", border_style="dim")
+        table.add_column("Category", style="yellow", width=22)
+        table.add_column("Details", style="white")
+        table.add_row("Resume Stack", ", ".join(prof.get("skills", [])))
+        table.add_row("Target Roles", ", ".join(prof.get("target_roles", [])[:8]) + "...")
+        table.add_row("Blocked Senior Roles", ", ".join(prof.get("blocked_senior_titles", [])[:8]) + "...")
+        table.add_row("Target Locations", ", ".join(prof.get("preferred_locations", [])))
+        console.print(table)
 
     elif args.command == "companies":
         from rich.console import Console

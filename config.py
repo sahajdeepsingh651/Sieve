@@ -39,42 +39,53 @@ COMPANIES: List[CompanyConfig] = [
     CompanyConfig(name="Walmart Global Tech", crawler_type="web_crawler", endpoint_or_slug="https://careers.walmart.com/results?q=software%20engineer", weight_multiplier=1.15)
 ]
 
+RESUME_PATH = os.path.expanduser(os.getenv("RESUME_PATH", "~/Downloads/resumes/latest/Software_Engineer_Sahaj.pdf"))
+
 # Intelligence & Ranking Engine Profile Configuration
 DEFAULT_TARGET_PROFILE = {
-    # Preferred engineering roles and system specializations
+    # Target roles matching 1.5 yrs experience: strictly non-senior
     "target_roles": [
-        "software engineer", "backend engineer", "distributed systems", "platform engineer",
-        "systems engineer", "infrastructure engineer", "cloud engineer", "sre",
-        "site reliability engineer", "devops engineer", "core engineer", "kernel",
-        "network engineer", "data engineer", "ai engineer", "ml engineer", "firmware engineer"
+        "software engineer", "software engineer 1", "software engineer i",
+        "software development engineer", "software development engineer i",
+        "sde 1", "sde i", "sde", "backend engineer", "backend developer",
+        "systems engineer", "platform engineer", "infrastructure engineer",
+        "cloud engineer", "distributed systems engineer", "ai engineer",
+        "associate software engineer", "member of technical staff",
+        "mts 1", "mts i", "mts", "junior software engineer"
     ],
-    # High-value technical keywords (rewarded in analysis)
-    "high_value_skills": [
-        "distributed systems", "concurrency", "golang", "go", "rust", "c++", "c",
-        "python", "kubernetes", "k8s", "kafka", "grpc", "microservices",
-        "linux", "system design", "low latency", "high throughput", "database",
-        "storage", "docker", "aws", "gcp", "azure", "observability", "scalability",
-        "performance", "consensus", "raft", "paxos"
+    # Senior / Lead roles to block completely (user has 1 yr 5 mos experience)
+    "blocked_senior_titles": [
+        "senior", "sr.", "sr ", "sr-", "staff", "principal", "lead",
+        "architect", "manager", "director", "head of", "vp", "fellow",
+        "distinguished", "sde 3", "sde iii", "software engineer 3",
+        "software engineer iii", "sde 2", "sde ii", "software engineer 2",
+        "software engineer ii", "level 6", "l6", "l5", "e5", "e6",
+        "team lead", "tech lead"
     ],
-    # Locations preferred (bonus score)
+    # Skills extracted directly from Sahaj's resume
+    "skills": [
+        "go", "golang", "python", "grpc", "fastapi", "flask", "asyncio",
+        "redis", "postgresql", "pgvector", "mysql", "sqlite",
+        "kubernetes", "docker", "istio", "qemu", "kustomize", "gitops",
+        "linux", "distributed systems", "microservices", "langgraph",
+        "langchain", "mcp", "llm", "onnx", "bash", "rest"
+    ],
+    # Preferred tech locations (offline / in-office / hybrid / remote treated equally)
     "preferred_locations": [
-        "remote", "india", "bengaluru", "bangalore", "hyderabad", "pune",
-        "mumbai", "delhi", "noida", "gurgaon", "us", "united states",
-        "california", "washington", "new york", "london", "europe"
+        "bengaluru", "bangalore", "pune", "mumbai", "hyderabad",
+        "nashik", "chennai", "noida", "gurgaon", "delhi", "india",
+        "remote", "hybrid"
     ],
     # Negative keywords (penalized or excluded)
     "negative_keywords": [
-        "sales executive", "account executive", "marketing", "recruiter",
-        "talent acquisition", "hr specialist", "business development representative",
-        "telecalling", "customer support executive", "inside sales", "billing",
-        "unpaid", "legal counsel", "claims executive"
+        "sales executive", "account executive", "marketing manager",
+        "recruiter", "talent acquisition", "hr specialist", "business development",
+        "telecalling", "customer support", "inside sales", "billing", "unpaid",
+        "legal counsel", "claims executive"
     ],
-    # Seniority scoring
-    "target_seniority": ["mid", "senior", "staff", "principal", "lead", "engineer ii", "sde 2", "sde 3"],
-    
     # Minimum score threshold for Daily Digest inclusion (0 - 100)
-    "min_score_threshold": 55.0,
-    "top_tier_score_threshold": 75.0,
+    "min_score_threshold": 50.0,
+    "top_tier_score_threshold": 70.0,
 }
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "jobs.db")

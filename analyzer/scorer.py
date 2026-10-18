@@ -1,63 +1,97 @@
 import re
+import logging
 from datetime import datetime
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional
 from models import Job
-from config import DEFAULT_TARGET_PROFILE
+from analyzer.resume_parser import ResumeParser
+
+logger = logging.getLogger(__name__)
 
 class JobScorer:
-    def __init__(self, profile: Dict[str, Any] = None):
-        self.profile = profile or DEFAULT_TARGET_PROFILE
+    def __init__(self, profile: Optional[Dict[str, Any]] = None):
+        # Dynamically load candidate profile from Sahaj's resume
+        self.resume_parser = ResumeParser()
+        self.profile = profile or self.resume_parser.get_candidate_profile()
+        
         self.target_roles = [r.lower() for r in self.profile.get("target_roles", [])]
-        self.high_value_skills = [s.lower() for s in self.profile.get("high_value_skills", [])]
+        self.blocked_senior_titles = [s.lower() for s in self.profile.get("blocked_senior_titles", [])]
+        self.skills = [s.lower() for s in self.profile.get("skills", [])]
         self.preferred_locations = [l.lower() for l in self.profile.get("preferred_locations", [])]
         self.negative_keywords = [n.lower() for n in self.profile.get("negative_keywords", [])]
-        self.target_seniority = [s.lower() for s in self.profile.get("target_seniority", [])]
         self.min_threshold = self.profile.get("min_score_threshold", 55.0)
         self.top_tier_threshold = self.profile.get("top_tier_score_threshold", 75.0)
 
+    def reload_profile(self):
+        """Forces reload of the profile from the resume PDF."""
+        self.profile = self.resume_parser.get_candidate_profile()
+        self.target_roles = [r.lower() for r in self.profile.get("target_roles", [])]
+        self.blocked_senior_titles = [s.lower() for s in self.profile.get("blocked_senior_titles", [])]
+        self.skills = [s.lower() for s in self.profile.get("skills", [])]
+
     def analyze_and_rank(self, job: Job, company_multiplier: float = 1.0) -> Job:
-        """Evaluates a job and enriches it with scores, key technologies, and rationale."""
+        """
+        Tailored ranking algorithm for Sahaj Deep Singh (1.5 years experience, Go/Python/Distributed Systems).
+        - Excludes all Senior, Staff, Principal, Lead, Architect, and Manager roles.
+        - Neutral on remote vs offline (no preference for remote, offline/hybrid is fully welcome).
+        - Highly rewards roles matching Sahaj's resume skills (Go, gRPC, Kubernetes, Redis, PostgreSQL, Distributed Systems).
+        """
         title_lower = job.title.lower()
         desc_lower = (job.description or "").lower()
-        combined_text = f"{title_lower} {desc_lower} {job.location.lower()} {job.department.lower()}"
+        dept_lower = (job.department or "").lower()
+        loc_lower = (job.location or "").lower()
+        combined_text = f"{title_lower} {desc_lower} {dept_lower} {loc_lower}"
         
         reasons = []
         breakdown = {}
-        
-        # 1. Negative Filter Check
+
+        # -------------------------------------------------------------
+        # 1. Senior Role Blocker (Strict filter for 1.5 yrs experience)
+        # -------------------------------------------------------------
+        for senior_term in self.blocked_senior_titles:
+            pattern = r'\b' + re.escape(senior_term) + r'\b'
+            if re.search(pattern, title_lower):
+                job.score = 15.0
+                job.tier = "LOW_MATCH"
+                job.seniority = "Senior / Ineligible"
+                job.summary_reasons = [f"Excluded: Requires Senior/Lead experience '{senior_term}' (User has 1.5 yrs experience)"]
+                return job
+
+        # -------------------------------------------------------------
+        # 2. Non-Technical / Spam Filter Check
+        # -------------------------------------------------------------
         negative_hits = [n for n in self.negative_keywords if n in title_lower]
         if negative_hits:
             job.score = 10.0
             job.tier = "LOW_MATCH"
-            job.summary_reasons = [f"Penalized for non-technical keywords: {', '.join(negative_hits)}"]
+            job.summary_reasons = [f"Penalized for non-engineering keywords: {', '.join(negative_hits)}"]
             return job
 
-        # 2. Domain & Role Fit Score (0 - 35 points)
+        # -------------------------------------------------------------
+        # 3. Role & Experience Fit Score (0 - 35 points)
+        # -------------------------------------------------------------
         role_score = 0.0
-        # High impact systems & infrastructure roles get highest reward
-        if any(k in title_lower for k in ["distributed", "infra", "kernel", "platform", "sre", "reliability", "storage", "cloud", "network", "mesh"]):
+        # Highly targeted for early/mid software engineer (1-3 yrs)
+        if any(k in title_lower for k in ["software engineer 1", "software engineer i", "sde 1", "sde i", "associate software engineer", "mts 1", "mts i"]):
             role_score = 35.0
-            reasons.append("Top-tier Systems & Infrastructure domain fit")
-        elif any(k in title_lower for k in ["backend", "core", "systems", "data engineer", "software engineer", "sde", "firmware"]):
+            reasons.append("Exact Level Fit: SDE-1 / Software Engineer I (Ideal for 1.5 yrs exp)")
+        elif any(k in title_lower for k in ["distributed", "infra", "kernel", "platform", "sre", "reliability", "storage", "cloud", "network"]):
+            role_score = 33.0
+            reasons.append("High-impact Systems & Infrastructure role matching Sahaj's background")
+        elif any(k in title_lower for k in ["backend", "core software", "systems engineer", "data engineer", "software engineer", "sde", "firmware"]):
             role_score = 30.0
-            reasons.append("Core Software / Backend Engineering role")
-        elif any(k in title_lower for k in ["ai", "machine learning", "ml platform"]):
+            reasons.append("Core Backend / Software Engineering role")
+        elif any(k in title_lower for k in ["ai engineer", "machine learning", "ml engineer"]):
             role_score = 28.0
-            reasons.append("High-demand AI/ML engineering domain")
-        elif any(k in title_lower for k in ["architect", "tech lead"]):
-            role_score = 32.0
-            reasons.append("High-leverage Architecture & Leadership role")
-        elif any(k in title_lower for k in self.target_roles):
-            role_score = 22.0
-            reasons.append("Matches target engineering profile")
+            reasons.append("AI / Machine Learning Engineering role")
         else:
-            role_score = 12.0
+            role_score = 15.0
         breakdown["role_fit"] = role_score
 
-        # 3. Modern Tech Stack Score (0 - 25 points)
+        # -------------------------------------------------------------
+        # 4. Resume Skill Matching Score (0 - 30 points)
+        # -------------------------------------------------------------
         matched_skills = []
-        for skill in self.high_value_skills:
-            # Word boundary search to avoid false positives (e.g., 'go' vs 'good')
+        for skill in self.skills:
             if len(skill) <= 3:
                 pattern = r'\b' + re.escape(skill) + r'\b'
                 if re.search(pattern, combined_text):
@@ -65,57 +99,54 @@ class JobScorer:
             else:
                 if skill in combined_text:
                     matched_skills.append(skill)
-                    
+
         matched_skills = sorted(list(set(matched_skills)))
-        # Up to 25 points based on skill density
-        skill_score = min(25.0, len(matched_skills) * 4.5)
+        # Up to 30 points based on direct match with Sahaj's resume stack
+        skill_score = min(30.0, len(matched_skills) * 5.0)
         if matched_skills:
-            reasons.append(f"Modern tech stack: {', '.join(matched_skills[:6])}")
-        breakdown["tech_stack"] = skill_score
+            reasons.append(f"Resume stack matched: {', '.join(matched_skills[:6])}")
+        breakdown["resume_skill_match"] = skill_score
         job.key_technologies = matched_skills
 
-        # 4. Seniority & Career Scope Score (0 - 15 points)
-        seniority_score = 8.0  # standard baseline
-        seniority_label = "Mid-Level"
-        if any(s in title_lower for s in ["staff", "principal", "distinguished", "fellow"]):
+        # -------------------------------------------------------------
+        # 5. Seniority Level Appropriateness (0 - 15 points)
+        # -------------------------------------------------------------
+        seniority_score = 12.0
+        seniority_label = "SDE (1-3 yrs)"
+        if any(s in title_lower for s in ["1", "i", "associate", "junior", "entry", "early career"]):
             seniority_score = 15.0
-            seniority_label = "Staff / Principal"
-            reasons.append("High-level Staff/Principal strategic scope")
-        elif any(s in title_lower for s in ["senior", "sr", "lead", "manager", "sde iii", "sde 3"]):
+            seniority_label = "Early Career / SDE-1"
+            reasons.append("Ideal seniority fit for 1 year 5 months experience")
+        elif "software engineer" in title_lower or "sde" in title_lower or "developer" in title_lower:
             seniority_score = 13.0
-            seniority_label = "Senior / Lead"
-            reasons.append("Senior engineering ownership")
-        elif any(s in title_lower for s in ["engineer ii", "sde ii", "sde 2", "software engineer 2"]):
-            seniority_score = 11.0
-            seniority_label = "Mid-Level (SDE II)"
-        elif any(s in title_lower for s in ["junior", "entry", "associate", "early career", "graduate"]):
-            seniority_score = 7.0
-            seniority_label = "Early Career"
-        breakdown["seniority"] = seniority_score
+            seniority_label = "Software Engineer (Open Level)"
+        breakdown["seniority_fit"] = seniority_score
         job.seniority = seniority_label
 
-        # 5. Recency / Freshness Score (0 - 15 points)
+        # -------------------------------------------------------------
+        # 6. Recency / Freshness Advantage (0 - 10 points)
+        # -------------------------------------------------------------
         recency_score = self._calculate_recency_score(job.posted_at)
         breakdown["recency"] = recency_score
-        if recency_score >= 12.0:
-            reasons.append("Freshly posted opening (high response rate)")
+        if recency_score >= 8.0:
+            reasons.append("Freshly posted opening (high response likelihood)")
 
-        # 6. Location & Remote Flexibility Score (0 - 10 points)
-        loc_score = 4.0
-        loc_lower = job.location.lower()
-        if job.is_remote or "remote" in loc_lower:
+        # -------------------------------------------------------------
+        # 7. Location Relevance (0 - 10 points) - NO REMOTE BIAS
+        # -------------------------------------------------------------
+        # User specified: "remove the remote option, i am fine if it is offline, i dont want u to prefer that"
+        # Offline/in-office and hybrid are treated with equal high merit as remote.
+        loc_score = 7.0
+        if any(p in loc_lower for p in self.preferred_locations):
             loc_score = 10.0
-            reasons.append("Full Remote flexibility")
-        elif any(p in loc_lower for p in self.preferred_locations):
-            loc_score = 8.0
-            reasons.append(f"Located in top tech hub ({job.location})")
-        breakdown["location_flexibility"] = loc_score
+            reasons.append(f"Target location ({job.location})")
+        breakdown["location_relevance"] = loc_score
 
-        # Calculate total weighted score
+        # Total score calculation
         raw_score = role_score + skill_score + seniority_score + recency_score + loc_score
         final_score = round(min(100.0, raw_score * company_multiplier), 1)
-        
-        # Determine Tier
+
+        # Tier assignment
         if final_score >= self.top_tier_threshold:
             tier = "TOP_TIER"
         elif final_score >= 65.0:
@@ -129,36 +160,31 @@ class JobScorer:
         job.tier = tier
         job.score_breakdown = breakdown
         job.summary_reasons = reasons
-        
+
         return job
 
-    def _calculate_recency_score(self, posted_at: str) -> float:
+    def _calculate_recency_score(self, posted_at: Optional[str]) -> float:
         if not posted_at:
             return 5.0
-            
+
         posted_lower = posted_at.lower()
         if any(k in posted_lower for k in ["hour", "today", "just now", "1 day", "2 day"]):
-            return 15.0
+            return 10.0
         if any(k in posted_lower for k in ["3 day", "4 day", "5 day", "6 day", "7 day", "1 week"]):
-            return 11.0
+            return 8.0
         if any(k in posted_lower for k in ["2 week", "3 week", "14 day"]):
-            return 7.0
-            
-        # Try parsing ISO timestamp
+            return 5.0
+
         try:
             dt = datetime.fromisoformat(posted_at.replace("Z", "+00:00"))
             delta = datetime.now(dt.tzinfo) - dt
             days = delta.days
-            if days <= 1:
-                return 15.0
-            elif days <= 3:
-                return 13.0
-            elif days <= 7:
+            if days <= 2:
                 return 10.0
+            elif days <= 7:
+                return 8.0
             elif days <= 14:
-                return 7.0
-            elif days <= 30:
-                return 4.0
+                return 5.0
             else:
                 return 2.0
         except Exception:
