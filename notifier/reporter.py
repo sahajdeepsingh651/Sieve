@@ -97,19 +97,35 @@ class DigestReporter:
         latest_file = os.path.join(self.output_dir, "daily_digest_latest.html")
         
         cards_html = []
+        counts = {"new": 0, "pending": 0, "applied": 0, "archived": 0, "total": len(top_jobs)}
+        
         for job in top_jobs:
+            status = job.status or "new"
+            if status in counts:
+                counts[status] += 1
+            else:
+                counts["new"] += 1
+                
             tier_class = "tier-top" if job.tier == "TOP_TIER" else ("tier-high" if job.tier == "HIGH_MATCH" else "tier-good")
             tech_tags = "".join(f'<span class="tag tag-tech">{t}</span>' for t in job.key_technologies[:6])
             reasons_html = "".join(f'<li>{r}</li>' for r in job.summary_reasons)
             loc_str = job.location or "Global"
             remote_tag = '<span class="tag tag-remote">Remote</span>' if job.is_remote else ""
             
+            is_applied = (status == "applied")
+            is_pending = (status == "pending")
+            is_archived = (status == "archived")
+            checked_attr = "checked" if is_applied else ""
+            status_text = "✅ Applied" if is_applied else "⬜ Mark as Applied"
+            card_extra_class = "card-applied" if is_applied else ("card-pending" if is_pending else ("card-archived" if is_archived else ""))
+            
             card = f"""
-            <div class="job-card {tier_class}">
+            <div id="job-card-{job.id}" class="job-card {tier_class} {card_extra_class}" data-id="{job.id}" data-status="{status}">
                 <div class="card-header">
                     <div class="badge-group">
                         <span class="badge {tier_class}-badge">{job.tier.replace('_', ' ')}</span>
                         <span class="score-badge">{job.score} / 100</span>
+                        <span id="badge-status-{job.id}" class="badge badge-state state-{status}">{status.upper()}</span>
                     </div>
                     <span class="company-name">{job.company}</span>
                 </div>
@@ -125,8 +141,19 @@ class DigestReporter:
                 <ul class="reasons-list">
                     {reasons_html}
                 </ul>
+                <div class="status-action-row">
+                    <label class="status-checkbox-label">
+                        <input type="checkbox" class="apply-checkbox" onchange="toggleApplied('{job.id}', this)" {checked_attr}>
+                        <span class="custom-check"></span>
+                        <span class="status-text" id="status-text-{job.id}">{status_text}</span>
+                    </label>
+                    <div class="quick-status-actions">
+                        <button type="button" class="btn-pill btn-pill-pending {'active' if is_pending else ''}" onclick="setJobStatus('{job.id}', 'pending', this)">⏳ Pending</button>
+                        <button type="button" class="btn-pill btn-pill-archive {'active' if is_archived else ''}" onclick="setJobStatus('{job.id}', 'archived', this)">📁 Archive</button>
+                    </div>
+                </div>
                 <div class="card-footer">
-                    <a href="{job.url}" target="_blank" class="btn btn-apply">Apply on {job.company} ↗</a>
+                    <a href="{job.url}" target="_blank" class="btn btn-apply" onclick="trackClick('{job.id}')">Apply on {job.company} ↗</a>
                 </div>
             </div>
             """
@@ -150,6 +177,7 @@ class DigestReporter:
         --accent-emerald: #10b981;
         --accent-gold: #f59e0b;
         --accent-rose: #f43f5e;
+        --accent-purple: #a855f7;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -163,15 +191,18 @@ class DigestReporter:
         position: sticky;
         top: 0;
         z-index: 100;
-        background: rgba(15, 23, 42, 0.92);
-        backdrop-filter: blur(12px);
+        background: rgba(15, 23, 42, 0.94);
+        backdrop-filter: blur(14px);
         border-bottom: 1px solid var(--border-color);
-        padding: 16px 28px;
+        padding: 14px 28px;
+    }
+    .header-top {
         display: flex;
         justify-content: space-between;
         align-items: center;
         flex-wrap: wrap;
         gap: 16px;
+        margin-bottom: 12px;
     }
     .header-info h1 {
         font-size: 1.35rem;
@@ -194,9 +225,9 @@ class DigestReporter:
         background: #2563eb;
         color: #ffffff;
         border: none;
-        padding: 9px 16px;
+        padding: 8px 15px;
         border-radius: 8px;
-        font-size: 0.88rem;
+        font-size: 0.85rem;
         font-weight: 600;
         cursor: pointer;
         transition: all 0.2s ease;
@@ -212,14 +243,61 @@ class DigestReporter:
     .btn-gold:hover { background: #b45309; }
     .btn-ghost { background: #334155; color: #f8fafc; }
     .btn-ghost:hover { background: #475569; }
+    
+    /* Pipeline Filter Tabs */
+    .filter-bar {
+        display: flex;
+        gap: 8px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        padding-top: 10px;
+        overflow-x: auto;
+    }
+    .tab-btn {
+        background: transparent;
+        border: 1px solid var(--border-color);
+        color: var(--text-secondary);
+        padding: 6px 14px;
+        border-radius: 20px;
+        font-size: 0.82rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.2s;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+    }
+    .tab-btn:hover {
+        background: rgba(255, 255, 255, 0.05);
+        color: var(--text-primary);
+    }
+    .tab-btn.active {
+        background: #38bdf8;
+        color: #0f172a;
+        border-color: #38bdf8;
+    }
+    .tab-count {
+        background: rgba(0, 0, 0, 0.25);
+        padding: 1px 7px;
+        border-radius: 10px;
+        font-size: 0.75rem;
+    }
+    .tab-btn.active .tab-count {
+        background: #0f172a;
+        color: #38bdf8;
+    }
+
     .tip-box {
         background: rgba(56, 189, 248, 0.08);
         border: 1px solid rgba(56, 189, 248, 0.25);
         color: #7dd3fc;
         padding: 10px 18px;
-        margin: 20px 28px;
+        margin: 18px 28px;
         border-radius: 8px;
         font-size: 0.85rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
     }
     .container {
         max-width: 1400px;
@@ -240,7 +318,7 @@ class DigestReporter:
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        transition: transform 0.2s, border-color 0.2s;
+        transition: transform 0.2s, border-color 0.2s, opacity 0.2s;
     }
     .job-card:hover {
         transform: translateY(-2px);
@@ -250,6 +328,19 @@ class DigestReporter:
     .tier-high { border-top: 4px solid var(--accent-blue); }
     .tier-good { border-top: 4px solid var(--accent-emerald); }
     
+    /* Status visuals on cards */
+    .job-card.card-applied {
+        border-color: var(--accent-emerald);
+        background: rgba(16, 185, 129, 0.05);
+    }
+    .job-card.card-pending {
+        border-color: var(--accent-gold);
+        background: rgba(245, 158, 11, 0.05);
+    }
+    .job-card.card-archived {
+        opacity: 0.45;
+    }
+
     .card-header {
         display: flex;
         justify-content: space-between;
@@ -277,6 +368,14 @@ class DigestReporter:
         border-radius: 6px;
         border: 1px solid #475569;
     }
+    .badge-state {
+        background: #334155;
+        color: #94a3b8;
+    }
+    .state-applied { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; }
+    .state-pending { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
+    .state-new { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
+
     .company-name {
         font-weight: 700;
         font-size: 1rem;
@@ -325,6 +424,65 @@ class DigestReporter:
         line-height: 1.5;
     }
     .reasons-list li { margin-bottom: 4px; }
+    
+    /* Interactive Checkbox & Status Row */
+    .status-action-row {
+        background: rgba(15, 23, 42, 0.6);
+        border: 1px solid var(--border-color);
+        border-radius: 8px;
+        padding: 10px 12px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 14px;
+        gap: 10px;
+    }
+    .status-checkbox-label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+        user-select: none;
+        font-size: 0.88rem;
+        font-weight: 600;
+        color: #f1f5f9;
+    }
+    .status-checkbox-label input[type="checkbox"] {
+        width: 18px;
+        height: 18px;
+        accent-color: var(--accent-emerald);
+        cursor: pointer;
+    }
+    .quick-status-actions {
+        display: flex;
+        gap: 6px;
+    }
+    .btn-pill {
+        background: transparent;
+        border: 1px solid var(--border-color);
+        color: var(--text-secondary);
+        padding: 4px 10px;
+        border-radius: 6px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+    .btn-pill:hover {
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--text-primary);
+    }
+    .btn-pill-pending.active {
+        background: rgba(245, 158, 11, 0.2);
+        color: #fbbf24;
+        border-color: #f59e0b;
+    }
+    .btn-pill-archive.active {
+        background: rgba(148, 163, 184, 0.2);
+        color: #cbd5e1;
+        border-color: #94a3b8;
+    }
+
     .card-footer {
         border-top: 1px solid var(--border-color);
         padding-top: 14px;
@@ -336,13 +494,151 @@ class DigestReporter:
         background: #1e40af;
     }
     .btn-apply:hover { background: #2563eb; }
+
+    /* Toast Notification */
+    #toast {
+        position: fixed;
+        bottom: 24px;
+        right: 28px;
+        background: #059669;
+        color: #ffffff;
+        padding: 12px 20px;
+        border-radius: 8px;
+        font-weight: 600;
+        font-size: 0.9rem;
+        box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+        opacity: 0;
+        transform: translateY(20px);
+        transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+        z-index: 1000;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    #toast.show {
+        opacity: 1;
+        transform: translateY(0);
+    }
 </style>
 <script>
+    const API_BASE = "http://127.0.0.1:5050";
+    let currentFilter = "new";
+
+    function showToast(text, isError = false) {
+        const toast = document.getElementById("toast");
+        toast.textContent = text;
+        toast.style.background = isError ? "#e11d48" : "#059669";
+        toast.classList.add("show");
+        setTimeout(() => toast.classList.remove("show"), 2400);
+    }
+
+    async function setJobStatus(jobId, newStatus, element) {
+        const card = document.getElementById("job-card-" + jobId);
+        if (!card) return;
+
+        try {
+            const resp = await fetch(`${API_BASE}/api/status`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: jobId, status: newStatus })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                applyCardVisualState(card, newStatus);
+                updateCounts(data.summary);
+                showToast(`✅ Status updated to: ${newStatus.toUpperCase()}`);
+            } else {
+                throw new Error(data.error || "Failed");
+            }
+        } catch (err) {
+            // Server offline or static file mode: persist locally
+            localStorage.setItem("job_status_" + jobId, newStatus);
+            applyCardVisualState(card, newStatus);
+            showToast(`💾 Saved locally (${newStatus.toUpperCase()})`);
+        }
+    }
+
+    function toggleApplied(jobId, checkbox) {
+        const newStatus = checkbox.checked ? "applied" : "new";
+        setJobStatus(jobId, newStatus, checkbox);
+    }
+
+    function applyCardVisualState(card, newStatus) {
+        const jobId = card.getAttribute("data-id");
+        card.setAttribute("data-status", newStatus);
+        
+        const checkbox = card.querySelector(".apply-checkbox");
+        const statusText = document.getElementById("status-text-" + jobId);
+        const stateBadge = document.getElementById("badge-status-" + jobId);
+        
+        card.classList.remove("card-applied", "card-pending", "card-archived");
+        stateBadge.className = `badge badge-state state-${newStatus}`;
+        stateBadge.textContent = newStatus.toUpperCase();
+
+        if (newStatus === "applied") {
+            card.classList.add("card-applied");
+            if (checkbox) checkbox.checked = true;
+            if (statusText) statusText.textContent = "✅ Applied";
+        } else if (newStatus === "pending") {
+            card.classList.add("card-pending");
+            if (checkbox) checkbox.checked = false;
+            if (statusText) statusText.textContent = "⬜ Mark as Applied";
+        } else if (newStatus === "archived") {
+            card.classList.add("card-archived");
+            if (checkbox) checkbox.checked = false;
+            if (statusText) statusText.textContent = "⬜ Mark as Applied";
+        } else {
+            if (checkbox) checkbox.checked = false;
+            if (statusText) statusText.textContent = "⬜ Mark as Applied";
+        }
+
+        // Apply current active tab filter
+        if (currentFilter !== "all" && currentFilter !== newStatus) {
+            card.style.display = "none";
+        } else {
+            card.style.display = "flex";
+        }
+    }
+
+    function filterTab(status) {
+        currentFilter = status;
+        document.querySelectorAll(".tab-btn").forEach(btn => {
+            btn.classList.toggle("active", btn.getAttribute("data-tab") === status);
+        });
+
+        const cards = document.querySelectorAll(".job-card");
+        cards.forEach(card => {
+            const cardStatus = card.getAttribute("data-status") || "new";
+            if (status === "all") {
+                card.style.display = "flex";
+            } else if (status === cardStatus) {
+                card.style.display = "flex";
+            } else {
+                card.style.display = "none";
+            }
+        });
+    }
+
+    function updateCounts(summary) {
+        if (!summary) return;
+        const countNew = document.getElementById("count-new");
+        const countPending = document.getElementById("count-pending");
+        const countApplied = document.getElementById("count-applied");
+        const countAll = document.getElementById("count-all");
+        
+        if (countNew) countNew.textContent = summary.new || 0;
+        if (countPending) countPending.textContent = summary.pending || 0;
+        if (countApplied) countApplied.textContent = summary.applied || 0;
+        if (countAll) countAll.textContent = summary.total || 0;
+    }
+
     function openTabs(limit) {
-        const links = Array.from(document.querySelectorAll('.apply-link')).map(a => a.href);
+        // Collect visible links under the current filter
+        const visibleCards = Array.from(document.querySelectorAll(".job-card")).filter(c => c.style.display !== "none");
+        const links = visibleCards.map(c => c.querySelector(".apply-link")?.href).filter(Boolean);
         const toOpen = limit ? links.slice(0, limit) : links;
         if (!toOpen.length) {
-            alert('No links found to open!');
+            alert('No jobs visible in this tab to open!');
             return;
         }
         toOpen.forEach((url, i) => {
@@ -353,31 +649,51 @@ class DigestReporter:
     }
 
     function copyAllLinks() {
-        const links = Array.from(document.querySelectorAll('.apply-link')).map(a => a.href);
+        const visibleCards = Array.from(document.querySelectorAll(".job-card")).filter(c => c.style.display !== "none");
+        const links = visibleCards.map(c => c.querySelector(".apply-link")?.href).filter(Boolean);
         navigator.clipboard.writeText(links.join('\\n')).then(() => {
             const btn = document.getElementById('btn-copy');
             btn.textContent = '✅ Copied ' + links.length + ' Links!';
-            setTimeout(() => { btn.textContent = '📋 Copy All Links'; }, 2000);
+            setTimeout(() => { btn.textContent = '📋 Copy Links'; }, 2000);
         });
     }
+
+    function trackClick(jobId) {
+        // Optional quick-save on click
+    }
+
+    // On page load, fetch latest summary and apply initial filter (defaults to New)
+    document.addEventListener("DOMContentLoaded", () => {
+        fetch(`${API_BASE}/api/summary`).then(r => r.json()).then(updateCounts).catch(() => {});
+        filterTab("new");
+    });
 </script>
 </head>
 <body>
     <div class="sticky-header">
-        <div class="header-info">
-            <h1>🎯 Curated Engineering Radar</h1>
-            <p>__DATE_STR__ • __TOTAL_JOBS__ Curated Opportunities • Sahaj Deep Singh (1-2 yrs)</p>
+        <div class="header-top">
+            <div class="header-info">
+                <h1>🎯 Curated Engineering Radar</h1>
+                <p>__DATE_STR__ • __TOTAL_JOBS__ Curated Opportunities • Sahaj Deep Singh (1-2 yrs)</p>
+            </div>
+            <div class="action-group">
+                <button class="btn btn-gold" onclick="openTabs(5)">🚀 Open Top 5 Tabs</button>
+                <button class="btn btn-emerald" onclick="openTabs(10)">⚡ Open Top 10 Tabs</button>
+                <button class="btn" onclick="openTabs(null)">🌐 Open All Tabs</button>
+                <button id="btn-copy" class="btn btn-ghost" onclick="copyAllLinks()">📋 Copy Links</button>
+            </div>
         </div>
-        <div class="action-group">
-            <button class="btn btn-gold" onclick="openTabs(5)">🚀 Open Top 5 Tabs</button>
-            <button class="btn btn-emerald" onclick="openTabs(10)">⚡ Open Top 10 Tabs</button>
-            <button class="btn" onclick="openTabs(null)">🌐 Open All Tabs</button>
-            <button id="btn-copy" class="btn btn-ghost" onclick="copyAllLinks()">📋 Copy Links</button>
+        <div class="filter-bar">
+            <button class="tab-btn active" data-tab="new" onclick="filterTab('new')">🎯 To Apply <span class="tab-count" id="count-new">__COUNT_NEW__</span></button>
+            <button class="tab-btn" data-tab="pending" onclick="filterTab('pending')">⏳ Pending Review <span class="tab-count" id="count-pending">__COUNT_PENDING__</span></button>
+            <button class="tab-btn" data-tab="applied" onclick="filterTab('applied')">✅ Applied <span class="tab-count" id="count-applied">__COUNT_APPLIED__</span></button>
+            <button class="tab-btn" data-tab="archived" onclick="filterTab('archived')">📁 Archived</button>
+            <button class="tab-btn" data-tab="all" onclick="filterTab('all')">🌐 All Opportunities <span class="tab-count" id="count-all">__TOTAL_JOBS__</span></button>
         </div>
     </div>
 
     <div class="tip-box">
-        💡 <strong>Quick Multi-Tab Tip:</strong> Clicking the buttons above will open each job in its own tab in Firefox. If Firefox blocks opening multiple tabs at once on your first click, click the <em>"Options / Allow pop-ups"</em> notification in the URL bar.
+        <span>💡 <strong>Interactive UI:</strong> Click the <strong>[⬜ Mark as Applied]</strong> checkbox next to any job to instantly mark it as applied in the database without touching a terminal.</span>
     </div>
 
     <div class="container">
@@ -385,11 +701,16 @@ class DigestReporter:
             __CARDS_HTML__
         </div>
     </div>
+
+    <div id="toast"></div>
 </body>
 </html>
 """
         html_content = template.replace("__DATE_STR__", date_str)\
                                .replace("__TOTAL_JOBS__", str(len(top_jobs)))\
+                               .replace("__COUNT_NEW__", str(counts["new"]))\
+                               .replace("__COUNT_PENDING__", str(counts["pending"]))\
+                               .replace("__COUNT_APPLIED__", str(counts["applied"]))\
                                .replace("__CARDS_HTML__", "".join(cards_html))
 
         with open(report_file, "w", encoding="utf-8") as f:
