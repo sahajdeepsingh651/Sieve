@@ -1,4 +1,7 @@
+import time
+import random
 import logging
+import threading
 from typing import List
 from bs4 import BeautifulSoup
 from models import Job
@@ -6,54 +9,67 @@ from crawlers.base import BaseCrawler
 
 logger = logging.getLogger(__name__)
 
+SEARCH = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+POSTING = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{}"
+MAX_PAGES = 10
+# LinkedIn rate-limits the guest API hard (429 after ~2 quick calls). One lock serializes
+# all LinkedIn-backed companies in a run, with a polite gap between calls.
+_lock = threading.Lock()
+GAP = 3.0
+
+
 class LinkedInGuestCrawler(BaseCrawler):
+    """LinkedIn public jobs API, filtered to one company (endpoint_or_slug = LinkedIn organization id)
+    and India. Used for companies whose own career sites have no usable API (Meta, Flipkart, Zoho)."""
+
+    def _get(self, url, **kw):
+        time.sleep(GAP + random.random())
+        return self.request("GET", url, retries=4, backoff=8.0, **kw)
+
     def crawl(self) -> List[Job]:
-        company_id = self.config.endpoint_or_slug or "1337"
-        jobs: List[Job] = []
-        
-        # We can query recent software engineering roles
-        url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Software%20Engineer&f_C={company_id}&start=0"
-        
-        try:
-            resp = self.session.get(url, timeout=self.timeout)
-            if resp.status_code != 200:
-                logger.warning(f"[{self.config.name}] LinkedIn returned HTTP {resp.status_code}")
-                return jobs
-                
-            soup = BeautifulSoup(resp.text, "html.parser")
-            cards = soup.find_all("li")
-            
+        org = self.config.endpoint_or_slug
+        keywords = self.config.additional_params.get("keywords", "engineer")
+        with _lock:
+            cards = []
+            for page in range(MAX_PAGES):
+                resp = self._get(SEARCH, params={"keywords": keywords, "location": "India", "f_C": org, "start": page * 10})
+                if resp.status_code != 200:
+                    raise RuntimeError(f"[{self.config.name}] LinkedIn returned HTTP {resp.status_code}")
+                found = BeautifulSoup(resp.text, "html.parser").select("div.base-search-card")
+                cards.extend(found)
+                if len(found) < 10:
+                    break
+
+            jobs, seen = [], set()
             for card in cards:
-                title_elem = card.find(["h3", "h4"], class_=lambda c: c and "title" in c)
-                link_elem = card.find("a", class_=lambda c: c and "full-link" in c) or card.find("a", href=True)
-                loc_elem = card.find(["span", "div"], class_=lambda c: c and "location" in c)
-                time_elem = card.find("time")
-                
-                if not title_elem or not link_elem:
+                jid = card.get("data-entity-urn", "").split(":")[-1]
+                title_el = card.select_one(".base-search-card__title")
+                link = card.select_one("a.base-card__full-link")
+                if not jid or jid in seen or not title_el:
                     continue
-                    
-                title = title_elem.get_text().strip()
-                raw_url = link_elem["href"].split("?")[0]
-                location = loc_elem.get_text().strip() if loc_elem else "Unknown"
-                posted_at = time_elem.get("datetime") if time_elem else None
-                
-                job_id = raw_url.rstrip("/").split("-")[-1]
-                is_remote = "remote" in location.lower() or "remote" in title.lower()
-                
+                seen.add(jid)
+                title = title_el.get_text(strip=True)
+                loc_el = card.select_one(".job-search-card__location")
+                location = loc_el.get_text(strip=True) if loc_el else "India"
+                time_el = card.select_one("time")
+                description = ""
+                if self.worth_details(title, location):
+                    try:
+                        r = self._get(POSTING.format(jid))
+                        body = BeautifulSoup(r.text, "html.parser").select_one(".show-more-less-html__markup")
+                        description = str(body) if body else ""
+                    except Exception as e:
+                        logger.debug(f"[{self.config.name}] detail {jid} failed: {e}")
                 jobs.append(Job(
-                    id=f"{self.config.name.lower()}_{job_id}",
+                    id=f"{self.config.name.lower()}_li_{jid}",
                     company=self.config.name,
                     title=title,
-                    url=raw_url,
+                    url=(link["href"].split("?")[0] if link else f"https://www.linkedin.com/jobs/view/{jid}"),
                     location=location,
                     department="Engineering",
-                    description=f"{title} at {self.config.name}. Location: {location}",
-                    posted_at=posted_at,
-                    is_remote=is_remote
+                    description=description or f"{title} at {self.config.name}. Location: {location}",
+                    posted_at=time_el.get("datetime") if time_el else None,
+                    is_remote="remote" in location.lower(),
                 ))
-                
-            logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} jobs from LinkedIn.")
-        except Exception as e:
-            logger.error(f"[{self.config.name}] Error crawling LinkedIn: {e}")
-            
+        logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} jobs from LinkedIn (org {org}).")
         return jobs

@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Acme — Apply: Backend Engineer</title>
+<style>body{font:15px system-ui;max-width:640px;margin:30px auto;padding:0 16px}label{display:block;margin:14px 0 4px;font-weight:600}input[type=text],input[type=email],input[type=tel],select{width:100%;padding:8px}</style></head>
+<body>
+<h1>Backend Engineer</h1>
+<form id="app" novalidate>
+  <label for="first_name">First Name *</label><input type="text" id="first_name" name="first_name" required>
+  <label for="last_name">Last Name *</label><input type="text" id="last_name" name="last_name" required>
+  <label for="email">Email *</label><input type="email" id="email" name="email" required>
+  <label for="phone">Phone *</label><input type="tel" id="phone" name="phone" required>
+  <label for="resume">Resume/CV *</label><input type="file" id="resume" name="resume">
+  <label for="linkedin">LinkedIn Profile</label><input type="text" id="linkedin" name="linkedin">
+  <label for="auth">Are you legally authorized to work in India? *</label>
+  <select id="auth" name="auth" required><option value="">Select...</option><option>Yes</option><option>No</option></select>
+  <label for="db">Favourite database *</label><input type="text" id="db" name="db" required>
+  <fieldset style="border:0;padding:0;margin:14px 0"><legend style="font-weight:600">Do you have production experience with Rust? *</legend>
+    <label style="font-weight:400"><input type="radio" name="rust" value="y" required> Yes</label>
+    <label style="font-weight:400"><input type="radio" name="rust" value="n"> No</label></fieldset>
+  <label for="travel">We require all colleagues to meet in person 2-4 times a year at events lasting 1-2 weeks, which may require international travel, entry visas and vaccinations. Are you willing and able to commit to this? *</label>
+  <select id="travel" name="travel" required><option value="">Select...</option><option>Yes</option><option>No</option></select>
+  <label for="maths">How did you perform in mathematics at high school? *</label>
+  <select id="maths" name="maths" required><option value="">Select...</option><option>Strong</option><option>Average</option></select>
+  <label for="gender">Gender</label>
+  <select id="gender" name="gender"><option value="">Select...</option><option>Male</option><option>Female</option><option>Decline to self-identify</option></select>
+  <label style="font-weight:400"><input type="checkbox" id="consent" required> I agree to the privacy policy and consent to processing of my data *</label>
+  <p><button type="submit" id="submit">Submit application</button></p>
+</form>
+<h2 id="done" style="display:none">Thanks — application received</h2>
+<script>
+  window.realSubmits = 0;
+  document.getElementById("app").addEventListener("submit", (e) => {
+    e.preventDefault(); window.realSubmits++;
+    document.getElementById("done").style.display = "block";
+  });
+</script>
+</body></html>

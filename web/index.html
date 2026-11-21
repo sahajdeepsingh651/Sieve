@@ -1,0 +1,1371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sieve — Job Board</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230f766e' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M3 5h18l-7 8v5l-4 2v-7z'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --panel-2: #fbfaf7; --line: #e6e3db; --line-2: #efece5;
+  --ink: #1c1b18; --ink-2: #5c5a53; --ink-3: #8f8c83;
+  --accent: #0f766e; --accent-ink: #ffffff; --accent-soft: #e3f2ef;
+  --warn: #b45309; --warn-soft: #fdf1e2; --bad: #b42318; --bad-soft: #fde9e7;
+  --good: #15803d; --good-soft: #e5f4ea; --blue: #1d4ed8; --blue-soft: #e6edfd;
+  --hl: #fff1a8; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.06);
+  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111110; --panel: #191917; --panel-2: #1e1e1b; --line: #2c2b27; --line-2: #242320;
+    --ink: #ecebe6; --ink-2: #a9a69c; --ink-3: #74716a;
+    --accent: #2dd4bf; --accent-ink: #062b27; --accent-soft: #11302c;
+    --warn: #f59e0b; --warn-soft: #33260f; --bad: #f87171; --bad-soft: #3a1a18;
+    --good: #4ade80; --good-soft: #15301f; --blue: #93b4ff; --blue-soft: #1a2440;
+    --hl: #5a4b0c; --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
+button, input, textarea, select { font: inherit; color: inherit; }
+a { color: var(--accent); }
+kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--panel-2); color: var(--ink-2); }
+
+/* ---------- layout ---------- */
+.app { display: grid; grid-template-rows: 56px 1fr; height: 100vh; }
+.top { display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 700; letter-spacing: -.01em; font-size: 16px; min-width: 196px; }
+.brand svg { color: var(--accent); }
+.brand small { font-weight: 500; color: var(--ink-3); font-size: 12px; }
+.search { flex: 1; max-width: 520px; position: relative; }
+.search input { width: 100%; height: 36px; border: 1px solid var(--line); background: var(--panel-2); border-radius: 9px; padding: 0 12px 0 34px; outline: none; }
+.search input:focus { border-color: var(--accent); background: var(--panel); }
+.search svg { position: absolute; left: 11px; top: 10px; color: var(--ink-3); }
+.search kbd { position: absolute; right: 9px; top: 8px; }
+.spacer { flex: 1; }
+.pill { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+.pill:hover { border-color: var(--ink-3); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
+.dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+.dot.spin { background: var(--accent); animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+.btn { text-decoration: none; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; display: inline-flex; align-items: center; gap: 7px; font-weight: 500; white-space: nowrap; }
+.btn:hover { border-color: var(--ink-3); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.btn.primary:hover { filter: brightness(1.05); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+.btn.ghost:hover { background: var(--line-2); }
+.btn kbd { margin-left: 2px; }
+.btn.primary kbd { background: transparent; border-color: rgba(255,255,255,.35); color: inherit; opacity: .8; }
+
+.main { display: grid; grid-template-columns: 232px minmax(360px, 1fr) minmax(420px, 1.25fr); min-height: 0; }
+.side { border-right: 1px solid var(--line); overflow: auto; padding: 14px 10px 24px; background: var(--panel); }
+.list { overflow: auto; border-right: 1px solid var(--line); min-height: 0; }
+.detail { overflow: auto; background: var(--panel); min-height: 0; }
+
+/* ---------- sidebar ---------- */
+.nav-h { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); font-weight: 600; padding: 14px 10px 6px; }
+.nav-h:first-child { padding-top: 2px; }
+.nav a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; color: var(--ink-2); text-decoration: none; cursor: pointer; user-select: none; }
+.nav a:hover { background: var(--line-2); color: var(--ink); }
+.nav a.on { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.nav a .n { margin-left: auto; font: 12px var(--mono); color: var(--ink-3); }
+.nav a.on .n { color: var(--accent); }
+.nav a .k { font: 10.5px var(--mono); color: var(--ink-3); width: 10px; opacity: .7; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 8px; }
+.chip { font-size: 12px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; color: var(--ink-2); user-select: none; }
+.chip:hover { border-color: var(--ink-3); }
+.chip.on { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.chip .c { font: 10.5px var(--mono); opacity: .65; margin-left: 3px; }
+.seg { display: flex; margin: 2px 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { flex: 1; border: 0; background: var(--panel-2); padding: 5px 0; cursor: pointer; font-size: 12px; color: var(--ink-2); }
+.seg button.on { background: var(--ink); color: var(--panel); }
+.toggle { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; color: var(--ink-2); font-size: 13px; user-select: none; }
+.toggle input { accent-color: var(--accent); }
+.criteria { margin: 6px 8px 0; padding: 10px 11px; border: 1px dashed var(--line); border-radius: 9px; font-size: 12px; color: var(--ink-2); line-height: 1.55; }
+.criteria b { color: var(--ink); font-weight: 600; }
+
+/* ---------- list ---------- */
+.list-head { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 16px 10px; }
+.list-head h2 { margin: 0; font-size: 17px; letter-spacing: -.01em; display: flex; align-items: baseline; gap: 8px; }
+.list-head h2 span { font: 13px var(--mono); color: var(--ink-3); font-weight: 400; }
+.list-head p { margin: 3px 0 0; color: var(--ink-3); font-size: 12.5px; }
+.row { display: grid; grid-template-columns: 44px 1fr; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line-2); cursor: pointer; position: relative; }
+.row:hover { background: var(--panel-2); }
+.row.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+.row.done { opacity: .45; }
+.score { width: 44px; height: 44px; border-radius: 11px; display: grid; place-items: center; font: 600 15px var(--mono); background: var(--line-2); color: var(--ink-2); }
+.score.t1 { background: var(--accent); color: var(--accent-ink); }
+.score.t2 { background: var(--accent-soft); color: var(--accent); }
+.score.st { background: var(--warn-soft); color: var(--warn); }
+.score.rj { background: var(--bad-soft); color: var(--bad); font-size: 11px; }
+.row h3 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.3; letter-spacing: -.005em; }
+.meta { color: var(--ink-3); font-size: 12.5px; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 0 6px; }
+.meta b { color: var(--ink-2); font-weight: 500; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+.tag { font-size: 11px; padding: 1px 7px; border-radius: 5px; background: var(--line-2); color: var(--ink-2); }
+.tag.s { background: var(--accent-soft); color: var(--accent); }
+.tag.w { background: var(--warn-soft); color: var(--warn); }
+.tag.b { background: var(--blue-soft); color: var(--blue); }
+.tag.r { background: var(--bad-soft); color: var(--bad); }
+.newdot { position: absolute; top: 15px; right: 14px; font: 600 10px var(--mono); color: var(--accent); letter-spacing: .05em; }
+.empty { padding: 48px 28px; text-align: center; color: var(--ink-3); }
+.empty h4 { margin: 0 0 4px; color: var(--ink-2); font-size: 15px; }
+
+/* ---------- detail ---------- */
+.d-wrap { padding: 22px 26px 60px; max-width: 820px; }
+.d-co { color: var(--ink-3); font-size: 13px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.d-co b { color: var(--ink); font-weight: 600; }
+.d-title { font-size: 22px; line-height: 1.25; letter-spacing: -.015em; margin: 6px 0 14px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.status-badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--line-2); color: var(--ink-2); font-weight: 500; }
+.status-badge.applied { background: var(--good-soft); color: var(--good); }
+.status-badge.pending { background: var(--blue-soft); color: var(--blue); }
+.status-badge.interviewing, .status-badge.offer { background: var(--accent-soft); color: var(--accent); }
+.status-badge.closed { background: var(--bad-soft); color: var(--bad); }
+.applybar { display: none; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); align-items: center; gap: 10px; flex-wrap: wrap; }
+.applybar.show { display: flex; }
+.applybar span { flex: 1; min-width: 160px; font-weight: 500; }
+.sec { margin-top: 22px; }
+.sec h4 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); }
+.why { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.why .c { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); }
+.why .c .l { font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .05em; }
+.why .c .v { font-weight: 600; margin-top: 2px; }
+.why .c .s { font-size: 12px; color: var(--ink-2); margin-top: 3px; word-break: break-word; }
+.bars { display: grid; grid-template-columns: 74px 1fr 46px; gap: 6px 10px; align-items: center; font-size: 12.5px; }
+.bars .t { color: var(--ink-2); }
+.bars .b { height: 7px; border-radius: 4px; background: var(--line-2); overflow: hidden; }
+.bars .b i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.bars .n { font: 12px var(--mono); color: var(--ink-3); text-align: right; }
+textarea.notes { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); padding: 9px 11px; resize: vertical; outline: none; }
+textarea.notes:focus { border-color: var(--accent); }
+.desc { font-size: 14px; line-height: 1.65; color: var(--ink); }
+.desc p { margin: 0 0 10px; }
+.desc h5 { margin: 18px 0 6px; font-size: 14px; }
+.desc ul { margin: 0 0 10px; padding-left: 20px; }
+.desc li { margin: 3px 0; }
+.desc mark { background: var(--hl); color: inherit; border-radius: 3px; padding: 0 2px; }
+.desc mark.y { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+.placeholder { height: 100%; display: grid; place-items: center; color: var(--ink-3); text-align: center; padding: 30px; }
+.placeholder .keys { margin-top: 14px; display: grid; grid-template-columns: auto auto; gap: 6px 14px; text-align: left; font-size: 12.5px; }
+.back { display: none; }
+
+/* ---------- modal / toast ---------- */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; place-items: center; z-index: 50; padding: 16px; }
+.scrim.show { display: grid; }
+.modal { background: var(--panel); border-radius: 14px; box-shadow: var(--shadow); width: min(720px, 100%); max-height: 84vh; overflow: auto; padding: 20px 22px; }
+.modal h3 { margin: 0 0 4px; }
+.modal .sub { color: var(--ink-3); font-size: 13px; margin-bottom: 14px; }
+table.src { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.src td, table.src th { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+table.src th { font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+table.src td.num { font-family: var(--mono); text-align: right; }
+table.src .err { color: var(--bad); font-size: 12px; }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(20px); opacity: 0; transition: .18s; background: var(--ink); color: var(--panel); padding: 9px 10px 9px 16px; border-radius: 10px; display: flex; gap: 12px; align-items: center; z-index: 60; box-shadow: var(--shadow); pointer-events: none; max-width: calc(100% - 32px); }
+.toast.show { opacity: 1; transform: translateX(-50%); pointer-events: auto; }
+.toast button { background: transparent; border: 1px solid rgba(255,255,255,.3); color: inherit; border-radius: 7px; padding: 3px 9px; cursor: pointer; }
+@media (prefers-color-scheme: dark) { .toast button { border-color: rgba(0,0,0,.3); } }
+
+/* ---------- responsive ---------- */
+@media (max-width: 1100px) {
+  .main { grid-template-columns: 200px 1fr; }
+  .detail { position: fixed; inset: 56px 0 0 0; z-index: 30; display: none; }
+  .detail.open { display: block; }
+  .back { display: inline-flex; }
+  .brand { min-width: 0; }
+}
+@media (max-width: 720px) {
+  .main { grid-template-columns: 1fr; }
+  .side { display: none; }
+  .side.open { display: block; position: fixed; inset: 56px 0 0 0; z-index: 40; }
+  .brand small, .search kbd, #crawlBtn .lbl, #healthTxt, #goalPill { display: none; }
+  .pill { padding: 0 10px; }
+  .search { min-width: 0; }
+  .top { gap: 8px; padding: 0 12px; }
+  .why { grid-template-columns: 1fr; }
+  .d-wrap { padding: 18px 16px 60px; }
+  .menu { display: inline-flex !important; }
+}
+.menu { display: none; }
+
+/* ---------- preferences page ---------- */
+.sec2 { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 16px 18px; margin: 0 0 14px; }
+.sec2 h3 { margin: 0 0 2px; font-size: 15px; }
+.sec2 .hint { color: var(--ink-3); font-size: 12.5px; margin: 0 0 12px; }
+.numin { width: 96px; height: 38px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); padding: 0 10px; font: 600 17px var(--mono); outline: none; }
+.numin:focus, .txt:focus { border-color: var(--accent); background: var(--panel); }
+.txt { width: 100%; height: 36px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); padding: 0 10px; outline: none; }
+.derived { font-size: 13px; color: var(--ink-2); line-height: 1.75; margin-top: 10px; }
+.derived b.ok { color: var(--good); } .derived b.no { color: var(--bad); }
+.chip.pref { background: var(--good-soft); color: var(--good); border-color: var(--good); }
+.chip.excl { background: var(--bad-soft); color: var(--bad); border-color: var(--bad); text-decoration: line-through; }
+.skillrow { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line-2); }
+.imp { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.imp button { border: 0; background: var(--panel-2); padding: 4px 11px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
+.imp button.on { background: var(--ink); color: var(--panel); }
+.imp button.on[data-imp="0"] { background: var(--line); color: var(--ink-2); }
+.savebar { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 12px 0; margin-top: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.resumebox { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.resumebox.quiet { border-color: var(--line); background: var(--panel); }
+.resumebox .btn { height: 26px; font-size: 12px; margin-left: 6px; }
+.checks label { display: flex; gap: 8px; align-items: center; margin: 6px 0; cursor: pointer; }
+.checks input { accent-color: var(--accent); }
+
+/* ---------- wide pages (insights / profile) ---------- */
+.main.wide .list { grid-column: 2 / 4; border-right: 0; }
+.main.wide .detail { display: none; }
+.page { padding: 22px 28px 60px; max-width: 1040px; }
+.page h2 { margin: 0 0 4px; font-size: 20px; letter-spacing: -.01em; }
+.page .lead { color: var(--ink-3); margin: 0 0 18px; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 22px; }
+.card { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 12px 14px; }
+.card .l { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+.card .v { font: 600 24px var(--mono); margin-top: 2px; }
+.card .s { font-size: 12px; color: var(--ink-2); }
+.radar { display: grid; grid-template-columns: 200px 1fr 56px; gap: 6px 12px; align-items: center; font-size: 13px; }
+.radar .b { height: 9px; border-radius: 5px; background: var(--line-2); overflow: hidden; }
+.radar .b i { display: block; height: 100%; border-radius: 5px; background: var(--ink-3); }
+.radar .b i.have { background: var(--accent); }
+.radar .n { font: 12px var(--mono); color: var(--ink-3); text-align: right; }
+.radar .t.gap { color: var(--warn); font-weight: 600; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink-3); margin: 0 0 10px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--ink-2); font-weight: 500; }
+.form input { height: 36px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); padding: 0 10px; outline: none; }
+.form input:focus { border-color: var(--accent); background: var(--panel); }
+.form small { color: var(--ink-3); font-weight: 400; }
+.form input.empty { border-color: var(--warn); }
+.setup { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; padding: 14px 16px; margin: 0 0 20px; }
+.setup ol { margin: 8px 0 0; padding-left: 20px; } .setup li { margin: 4px 0; }
+.chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line); color: var(--ink-2); background: var(--panel-2); white-space: nowrap; }
+.chip.profile, .chip.saved { color: var(--good); background: var(--good-soft); border-color: transparent; }
+.chip.ai { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.chip.you { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+.chip.ans-by { color: var(--blue); background: var(--blue-soft); border-color: transparent; }
+.runbar { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); font-size: 12.5px; color: var(--ink-2); }
+.ap-card { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 14px 16px; margin: 0 0 16px; }
+.ap-card.needs { border-color: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.ap-card.ready { border-color: var(--good); }
+.ap-q { padding: 10px 0; border-top: 1px solid var(--line-2); }
+.ap-q input[type=text] { width: min(420px, 100%); padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--ink); font: inherit; }
+.ap-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ans { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ans td { padding: 8px 6px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+.ans td:first-child { color: var(--ink-2); width: 42%; }
+.refmsg { width: 100%; min-height: 120px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); padding: 10px 12px; resize: vertical; }
+@media (max-width: 720px) { .cards { grid-template-columns: repeat(2, 1fr); } .form { grid-template-columns: 1fr; } .radar { grid-template-columns: 120px 1fr 44px; } .page { padding: 18px 16px 60px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <button class="btn ghost menu" id="menuBtn" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg>
+      Sieve <small>jobs that fit</small>
+    </div>
+    <label class="search">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" placeholder="Search title, company, tech…" autocomplete="off">
+      <kbd>/</kbd>
+    </label>
+    <div class="spacer"></div>
+    <button class="pill" id="apPill" style="display:none" title="Autopilot"><span class="dot" id="apDot"></span><span id="apTxt"></span></button>
+    <button class="pill" id="goalPill" title="Today's applications vs your daily goal"><span id="goalTxt">Today 0/5</span></button>
+    <button class="pill" id="healthPill" title="Crawl health"><span class="dot" id="healthDot"></span><span id="healthTxt">Loading…</span></button>
+    <button class="btn" id="crawlBtn" title="Crawl all sources now">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
+      <span class="lbl">Crawl now</span>
+    </button>
+  </header>
+
+  <div class="main">
+    <aside class="side" id="side">
+      <div class="nav-h">Discover</div>
+      <nav class="nav" id="navDiscover"></nav>
+      <div class="nav-h">Pipeline</div>
+      <nav class="nav" id="navPipeline"></nav>
+      <div class="nav-h">You</div>
+      <nav class="nav" id="navYou"></nav>
+
+      <div class="nav-h">Sort</div>
+      <div class="seg" id="sortSeg">
+        <button data-sort="match" class="on">Best match</button>
+        <button data-sort="new">Newest</button>
+      </div>
+      <label class="toggle"><input type="checkbox" id="freshOnly"> New since last visit</label>
+      <label class="toggle"><input type="checkbox" id="liveOnly" checked> Hide closed postings</label>
+
+      <div class="nav-h">City</div>
+      <div class="chips" id="cityChips"></div>
+      <div class="nav-h">Company</div>
+      <div class="chips" id="companyChips"></div>
+
+      <div class="nav-h">Your filter</div>
+      <div class="criteria" id="criteria">Loading…</div>
+    </aside>
+
+    <section class="list" id="list"></section>
+    <section class="detail" id="detail"></section>
+  </div>
+</div>
+
+<div class="scrim" id="scrim"><div class="modal" id="modal"></div></div>
+<div class="toast" id="toast"><span id="toastTxt"></span><button id="toastUndo">Undo</button></div>
+
+<script>
+"use strict";
+// ------------------------------------------------------------------ state
+const VIEWS = [
+  { id: "today", label: "Today", key: "t", group: "d", desc: "" },
+  { id: "inbox", label: "Inbox", key: "1", group: "d", desc: "Passes every gate, not acted on yet" },
+  { id: "stretch", label: "Stretch", key: "2", group: "d", desc: "Asks ~3 yrs or a mid-level title — apply selectively" },
+  { id: "rejected", label: "Filtered out", key: "3", group: "d", desc: "What the filter threw away, and why. Spot-check for misses." },
+  { id: "pending", label: "Saved", key: "4", group: "p", desc: "Shortlisted to apply" },
+  { id: "applied", label: "Applied", key: "5", group: "p", desc: "Applications sent" },
+  { id: "interviewing", label: "Interviewing", key: "6", group: "p", desc: "In process" },
+  { id: "offer", label: "Offer", key: "7", group: "p", desc: "" },
+  { id: "archived", label: "Skipped", key: "8", group: "p", desc: "Dismissed — press u to bring one back" },
+  { id: "mail", label: "Mail", key: "m", group: "p", desc: "" },
+  { id: "followup", label: "Follow up", key: "9", group: "p", desc: "Applied 7+ days ago, no update yet. A short recruiter nudge or a referral (r) revives most of these." },
+  { id: "insights", label: "Insights", key: "0", group: "y", desc: "" },
+  { id: "autopilot", label: "Autopilot", key: "", group: "y", desc: "" },
+  { id: "prefs", label: "Preferences", key: "", group: "y", desc: "" },
+  { id: "profile", label: "Profile & autofill", key: "", group: "y", desc: "" },
+];
+const CITIES = [
+  ["Bengaluru", /bengaluru|bangalore/], ["Hyderabad", /hyderabad/], ["Pune", /pune/],
+  ["Mumbai", /mumbai|thane/], ["NCR", /delhi|noida|gurgaon|gurugram|ncr/], ["Nashik", /nashik/],
+  ["Remote", /remote|home based|worldwide|anywhere|apac/],
+];
+const HL_TERMS = /\b(golang|go(?= |,|\)|\/|\.)|python|grpc|protobuf|protocol buffers|kubernetes|k8s|docker|containers?|istio|service mesh|envoy|redis|postgres(?:ql)?|pgvector|linux|kernel|distributed systems?|microservices?|concurren(?:cy|t)|low[- ]latency|high[- ]throughput|kafka|nats|pub\/?sub|event[- ]driven|gitops|kustomize|helm|qemu|kvm|virtuali[sz]ation|llms?|onnx|inference|mcp|asyncio|fastapi)\b/gi;
+const YOE_TERMS = /\b\d{1,2}\s*(?:\+|plus)?\s*(?:-|to|–)?\s*(?:\d{1,2}\s*)?\+?\s*(?:years?|yrs?)\b/gi;
+
+const S = {
+  jobs: [], byId: new Map(), rejected: [], rejCounts: {}, rejGate: "",
+  view: "inbox", q: "", sort: "match", city: "", companies: new Set(),
+  freshOnly: false, liveOnly: true, sel: null, detail: new Map(),
+  lastVisit: null, health: null, undo: null,
+};
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("sieve." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("sieve." + k, JSON.stringify(v)); } catch {} },
+};
+
+// ------------------------------------------------------------------ utils
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function ago(iso) {
+  if (!iso) return "";
+  const t = new Date(iso.replace(" ", "T")).getTime();
+  if (isNaN(t)) return "";
+  const m = Math.max(0, (Date.now() - t) / 60000);
+  if (m < 60) return Math.round(m) + "m ago";
+  const h = m / 60; if (h < 24) return Math.round(h) + "h ago";
+  const d = h / 24; if (d < 30) return Math.round(d) + "d ago";
+  return Math.round(d / 30) + "mo ago";
+}
+function cityOf(loc) {
+  const l = (loc || "").toLowerCase();
+  const hit = CITIES.filter(([, re]) => re.test(l)).map(([n]) => n);
+  return hit.length ? hit : ["Other"];
+}
+function shortLoc(loc) {
+  const c = cityOf(loc).filter((x) => x !== "Other");
+  return c.length ? c.join(" · ") : (loc || "Unknown").slice(0, 40);
+}
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-Sieve": "1" }, body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok && r.status !== 409) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(msg, undo) {
+  $("#toastTxt").textContent = msg;
+  $("#toastUndo").style.display = undo ? "" : "none";
+  S.undo = undo || null;
+  $("#toast").classList.add("show");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => $("#toast").classList.remove("show"), undo ? 12000 : 5000);
+}
+
+// ------------------------------------------------------------------ data
+async function loadJobs() {
+  const { jobs } = await api("/api/jobs");
+  S.jobs = jobs;
+  S.byId = new Map(jobs.map((j) => [j.id, j]));
+}
+async function loadRejected() {
+  const p = new URLSearchParams({ q: S.q, gate: S.rejGate, limit: 400 });
+  const r = await api("/api/rejected?" + p);
+  S.rejected = r.jobs; S.rejCounts = r.counts;
+}
+async function loadHealth() {
+  S.health = await api("/api/health");
+  renderHealth();
+  if (S.view === "today") renderList();
+  return S.health;
+}
+
+const WEEK_AGO = () => new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 16).replace("T", " ");
+const apRunFor = (jobId) => (S.ap || []).find((r) => r.job_id === jobId);       // newest first
+const AP_RANK = { ready: 0, needs_input: 1, waiting_form: 2, filling: 3, opening: 4, starting: 5, queued: 6, failed: 7, closed: 8, submitted: 9, cancelled: 10 };
+const apRank = (j) => { const r = apRunFor(j.id); return r ? (AP_RANK[r.status] ?? 11) : 12; };
+function inView(j, view) {
+  if (view === "today") {
+    const r = apRunFor(j.id), day = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+    return !!r && r.status !== "cancelled" && (AP_LIVE.includes(r.status) || (r.updated_at || "").slice(0, 10) === day);
+  }
+  if (view === "followup") return j.status === "applied" && !!j.applied_at && j.applied_at <= WEEK_AGO();
+  if (view === "inbox") return j.status === "new" && j.tier !== "REJECTED" && j.tier !== "STRETCH";
+  if (view === "stretch") return j.status === "new" && j.tier === "STRETCH";
+  return j.status === view;
+}
+function passesFilters(j, view) {
+  const discover = view === "inbox" || view === "stretch";
+  if (S.liveOnly && discover && !j.live) return false;
+  if (S.freshOnly && S.lastVisit && !(j.discovered_at > S.lastVisit)) return false;
+  if (S.city && !cityOf(j.location).includes(S.city)) return false;
+  if (S.companies.size && !S.companies.has(j.company)) return false;
+  if (S.q) {
+    const hay = (j.title + " " + j.company + " " + j.location + " " + (j.key_technologies || []).join(" ")).toLowerCase();
+    if (!S.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
+  }
+  return true;
+}
+function visible() {
+  if (S.view === "rejected") return S.rejected;
+  if (S.view === "today") return S.jobs.filter((j) => inView(j, "today")).sort((a, b) => apRank(a) - apRank(b) || b.score - a.score);
+  const out = S.jobs.filter((j) => inView(j, S.view) && passesFilters(j, S.view));
+  const pipeline = !["inbox", "stretch"].includes(S.view);
+  out.sort((a, b) => {
+    if (pipeline) return (b.status_changed_at || b.applied_at || "").localeCompare(a.status_changed_at || a.applied_at || "");
+    if (S.sort === "new") return (b.discovered_at || "").localeCompare(a.discovered_at || "") || b.score - a.score;
+    return b.score - a.score || (b.discovered_at || "").localeCompare(a.discovered_at || "");
+  });
+  if (pipeline) return out;
+  // Same posting listed under several requisition ids: show it once.
+  const seen = new Map();
+  return out.filter((j) => {
+    const key = [j.company, j.title.toLowerCase(), shortLoc(j.location), (j.key_technologies || []).join()].join("|");
+    if (seen.has(key)) { seen.get(key).dupes = (seen.get(key).dupes || 1) + 1; return false; }
+    j.dupes = 1; seen.set(key, j); return true;
+  });
+}
+
+// ------------------------------------------------------------------ render: sidebar
+function renderNav() {
+  const count = (v) => ["insights", "profile", "prefs"].includes(v) ? 0 : v === "mail" ? (S.mail && S.mail.unseen) || 0 : v === "today" ? apLive().filter((r) => r.status === "ready" || r.status === "needs_input").length : v === "rejected"
+    ? Object.values(S.rejCounts).reduce((a, b) => a + b, 0)
+    : S.jobs.filter((j) => inView(j, v) && (v !== "inbox" && v !== "stretch" || !S.liveOnly || j.live)).length;
+  const item = (v) => `<a data-view="${v.id}" class="${S.view === v.id ? "on" : ""}"><span class="k">${v.key}</span>${v.label}<span class="n">${count(v.id) || ""}</span></a>`;
+  $("#navDiscover").innerHTML = VIEWS.filter((v) => v.group === "d").map(item).join("");
+  $("#navPipeline").innerHTML = VIEWS.filter((v) => v.group === "p").map(item).join("");
+  $("#navYou").innerHTML = VIEWS.filter((v) => v.group === "y").map((v) =>
+    `<a data-view="${v.id}" class="${S.view === v.id ? "on" : ""}"><span class="k">${v.key}</span>${v.label}<span class="n">${v.id === "prefs" && S.resumeChanged ? "⚠" : v.id === "autopilot" && apNeedsYou() ? "●" : ""}</span></a>`).join("");
+
+  const base = S.jobs.filter((j) => inView(j, S.view === "rejected" ? "inbox" : S.view) && (!S.liveOnly || j.live || !["inbox","stretch"].includes(S.view)));
+  const cityCount = {}; const coCount = {};
+  base.forEach((j) => { cityOf(j.location).forEach((c) => (cityCount[c] = (cityCount[c] || 0) + 1)); coCount[j.company] = (coCount[j.company] || 0) + 1; });
+  $("#cityChips").innerHTML = CITIES.map(([c]) => c).concat(["Other"]).filter((c) => cityCount[c] || S.city === c)
+    .map((c) => `<span class="chip ${S.city === c ? "on" : ""}" data-city="${c}">${c}<span class="c">${cityCount[c] || 0}</span></span>`).join("") || `<span class="chip" style="cursor:default">—</span>`;
+  // Startup boards add hundreds of one-job companies; show the busiest few dozen.
+  const cos = Object.entries(coCount).sort((a, b) => b[1] - a[1]).slice(0, 30);
+  S.companies.forEach((c) => { if (!coCount[c]) cos.push([c, 0]); });
+  $("#companyChips").innerHTML = cos.map(([c, n]) => `<span class="chip ${S.companies.has(c) ? "on" : ""}" data-co="${esc(c)}">${esc(c)}<span class="c">${n}</span></span>`).join("");
+}
+
+// ------------------------------------------------------------------ render: list
+function scoreBox(j) {
+  if (j.tier === "REJECTED") return `<div class="score rj">OUT</div>`;
+  const cls = j.tier === "STRETCH" ? "st" : j.tier === "TOP_TIER" ? "t1" : j.tier === "HIGH_MATCH" ? "t2" : "";
+  return `<div class="score ${cls}">${Math.round(j.score)}</div>`;
+}
+const AP_LABEL = { queued: "Queued", starting: "Starting", opening: "Opening Chrome", waiting_form: "Waiting for the form", filling: "Filling", needs_input: "Needs you", ready: "Ready for your review", submitted: "Submitted", closed: "Tab closed", failed: "Failed", cancelled: "Stopped" };
+function apChip(r) {
+  if (!r) return "";
+  const pend = r.questions.filter((q) => q.state === "pending").length;
+  const cls = r.status === "ready" || r.status === "submitted" ? "s" : r.status === "needs_input" ? "w" : r.status === "failed" || r.status === "closed" ? "r" : "b";
+  return `<span class="tag ${cls}">${AP_LABEL[r.status] || r.status}${r.status === "needs_input" && pend ? " · " + pend : ""}</span>`;
+}
+function rowHtml(j) {
+  const isNew = S.lastVisit && j.discovered_at > S.lastVisit && j.status === "new";
+  const techs = (j.key_technologies || []).slice(0, 5).map((t) => `<span class="tag s">${esc(t)}</span>`).join("");
+  const bd = j.score_breakdown || {};
+  let extra = apChip(apRunFor(j.id));
+  if (j.tier === "STRETCH") extra += `<span class="tag w">stretch</span>`;
+  if (bd.level_label === "Entry / SDE-1") extra += `<span class="tag b">entry level</span>`;
+  if (!j.live) extra += `<span class="tag r">closed</span>`;
+  if (j.dupes > 1) extra += `<span class="tag">×${j.dupes} listings</span>`;
+  const when = ["inbox", "stretch"].includes(S.view) ? "found " + ago(j.discovered_at)
+    : j.status === "applied" && j.applied_at ? "applied " + ago(j.applied_at) : ago(j.status_changed_at);
+  return `<div class="row ${S.sel === j.id ? "sel" : ""}" data-id="${esc(j.id)}">
+    ${scoreBox(j)}
+    <div>
+      <h3>${esc(j.title)}</h3>
+      <div class="meta"><b>${esc(j.company)}</b><span>·</span><span>${esc(shortLoc(j.location))}</span><span>·</span><span>${when}</span></div>
+      <div class="tags">${extra}${techs}</div>
+    </div>
+    ${isNew ? `<span class="newdot">NEW</span>` : ""}
+  </div>`;
+}
+function rejRowHtml(j) {
+  return `<div class="row ${S.sel === j.id ? "sel" : ""}" data-id="${esc(j.id)}" data-rej="1">
+    <div class="score rj">OUT</div>
+    <div>
+      <h3>${esc(j.title)}</h3>
+      <div class="meta"><b>${esc(j.company)}</b><span>·</span><span>${esc((j.location || "").slice(0, 50))}</span></div>
+      <div class="tags"><span class="tag r">${esc(j.reason)}</span></div>
+    </div>
+  </div>`;
+}
+function renderList() {
+  const v = VIEWS.find((x) => x.id === S.view);
+  const items = visible();
+  let desc = v.desc;
+  if (S.view === "today") {
+    const n = (st) => items.filter((j) => (apRunFor(j.id) || {}).status === st).length;
+    const parts = [[n("ready"), "ready to review"], [n("needs_input"), "need your answers"], [items.filter((j) => ["queued", "starting", "opening", "waiting_form", "filling"].includes((apRunFor(j.id) || {}).status)).length, "filling"], [n("submitted"), "submitted"]].filter(([c]) => c);
+    desc = parts.length ? parts.map(([c, l]) => `${c} ${l}`).join(" · ") + ". Open one, check its Chrome tab (<kbd>v</kbd>), then click Submit yourself." : "";
+  }
+  const cr = S.health && S.health.crawl;
+  const run = S.view === "today" && cr && cr.running
+    ? `<div class="runbar"><span class="dot spin"></span><span><b>${cr.daily ? "Daily run in progress" : "Crawl in progress"}</b> — ${esc(cr.phase || "crawling")} · ${esc(ago(cr.started_at).replace(" ago", ""))}. Your applications appear here once Autopilot starts filling.</span></div>` : "";
+  let head = `<div class="list-head"><h2>${v.label} <span>${items.length}</span></h2>${run}<p>${desc}</p>`;
+  if (S.view === "rejected") {
+    const g = S.rejCounts;
+    const gates = [["", "All"], ["seniority", "Seniority"], ["role", "Role type"], ["location", "Location"]];
+    head += `<div class="chips" style="padding:8px 0 0">${gates.map(([k, l]) =>
+      `<span class="chip ${S.rejGate === k ? "on" : ""}" data-gate="${k}">${l}<span class="c">${k ? g[k] || 0 : Object.values(g).reduce((a, b) => a + b, 0)}</span></span>`).join("")}</div>`;
+  }
+  head += `</div>`;
+  let body;
+  if (!items.length) {
+    const nb = (S.prefsData && S.prefsData.prefs.autopilot_batch) || 10;
+    body = S.view === "today"
+      ? `<div class="empty"><h4>Nothing prepared yet.</h4>After each crawl, Autopilot fills your top ${nb} applications and they show up here, ready for review.<br><br><button class="btn primary" id="apBatch">Prepare my top ${nb} now</button></div>`
+      : S.view === "inbox"
+      ? `<div class="empty"><h4>Inbox zero.</h4>Nothing new passes your filter${S.q || S.city || S.companies.size ? " with these filters" : ""}. Check <b>Stretch</b>, or crawl again tomorrow.</div>`
+      : `<div class="empty"><h4>Nothing here.</h4>${S.q ? "Try a different search." : ""}</div>`;
+  } else {
+    body = items.map(S.view === "rejected" ? rejRowHtml : rowHtml).join("");
+  }
+  $("#list").innerHTML = head + body;
+}
+
+// ------------------------------------------------------------------ render: detail
+function highlight(text) {
+  let h = esc(text);
+  h = h.replace(YOE_TERMS, (m) => `<mark class="y">${m}</mark>`);
+  h = h.replace(HL_TERMS, (m) => `<mark>${m}</mark>`);
+  return h;
+}
+function descHtml(blocks) {
+  let out = "", inList = false;
+  for (const b of blocks) {
+    if (b.t === "li") { if (!inList) { out += "<ul>"; inList = true; } out += `<li>${highlight(b.x)}</li>`; continue; }
+    if (inList) { out += "</ul>"; inList = false; }
+    out += b.t === "h" ? `<h5>${highlight(b.x)}</h5>` : `<p>${highlight(b.x)}</p>`;
+  }
+  return out + (inList ? "</ul>" : "");
+}
+function bar(label, v, max) {
+  const pct = Math.max(0, Math.min(100, (v / max) * 100));
+  return `<span class="t">${label}</span><span class="b"><i style="width:${pct}%"></i></span><span class="n">${Math.round(v)}/${max}</span>`;
+}
+const STATUS_LABEL = { new: "Not acted on", pending: "Saved", applied: "Applied", interviewing: "Interviewing", offer: "Offer", archived: "Skipped" };
+
+function renderPlaceholder() {
+  $("#detail").innerHTML = `<div class="placeholder"><div>
+    <div style="font-size:15px;color:var(--ink-2);font-weight:600">Pick a job to see why it's here</div>
+    <div class="keys">
+      <kbd>j</kbd><span>next</span><kbd>k</kbd><span>previous</span>
+      <kbd>o</kbd><span>open the application page</span>
+      <kbd>s</kbd><span>save for later</span><kbd>a</kbd><span>mark applied</span>
+      <kbd>x</kbd><span>skip</span><kbd>u</kbd><span>back to inbox</span>
+      <kbd>1–8</kbd><span>switch view</span><kbd>?</kbd><span>all shortcuts</span>
+    </div></div></div>`;
+}
+
+function apPanel(jobId) {
+  const r = apRunFor(jobId);
+  if (!r) return "";
+  const live = AP_LIVE.includes(r.status);
+  const cls = r.status === "needs_input" ? "needs" : r.status === "ready" ? "ready" : "";
+  const fields = r.report && r.report.pages ? r.report.pages.flatMap((pg) => pg.fields) : [];
+  const filled = fields.filter((f) => f.value).length, ai = fields.filter((f) => f.state === "ai" && f.src !== "resume").length;
+  const stats = fields.length ? `<span style="color:var(--ink-3)">${filled}/${fields.length} fields filled${ai ? ` · ${ai} AI draft${ai > 1 ? "s" : ""} (highlighted yellow in the form: read and edit them)` : ""}</span>` : "";
+  const banned = fields.filter((f) => /BANS AI/.test(f.src || "")).length;
+  const warn = banned ? `<div style="margin:8px 0;padding:8px 10px;border:1px solid var(--bad);border-radius:8px;color:var(--bad)"><b>This form bans AI-written answers.</b> ${banned} answer${banned > 1 ? "s are" : " is"} an AI draft in red. Rewrite ${banned > 1 ? "them" : "it"} in your own words before you submit.</div>` : "";
+  const help = r.status === "ready" ? `<div style="color:var(--ink-2);margin:4px 0 8px">Check the form, tick any consent box, then click <b>Submit</b> yourself. Autopilot never does.</div>` : "";
+  return `<div class="ap-card ${cls}" style="margin-top:14px">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>Autopilot</b>${apChip(r)}${stats}<span style="flex:1"></span>
+      ${live ? `<button class="btn ${r.status === "ready" ? "primary" : ""}" data-apfocus="${r.id}">Review application ▶ <kbd>v</kbd></button>` : ""}</div>
+    ${r.status === "ready" ? "" : `<div style="color:var(--ink-2);margin:6px 0 2px">${esc(r.message || "")}</div>`}${warn}${help}
+    ${apQuestions(r)}${r.status !== "needs_input" ? apReview(r) : ""}</div>`;
+}
+async function renderDetail(keepScroll) {
+  const el = $("#detail");
+  if (!S.sel) { renderPlaceholder(); el.classList.remove("open"); return; }
+  const id = S.sel;
+  let d = S.detail.get(id);
+  if (!d) {
+    el.innerHTML = `<div class="d-wrap" style="color:var(--ink-3)">Loading…</div>`;
+    try { d = await api("/api/job?id=" + encodeURIComponent(id)); } catch (e) { el.innerHTML = `<div class="d-wrap">Couldn't load: ${esc(e.message)}</div>`; return; }
+    S.detail.set(id, d);
+    if (S.sel !== id) return;
+  }
+  const live = S.byId.get(id) || d;
+  const bd = d.score_breakdown || {};
+  const rejected = d.tier === "REJECTED";
+  const st = live.status;
+
+  const level = rejected && bd.gate === "seniority" ? bd.reason
+    : bd.experience_source ? `JD says “${bd.experience_source}”` : "No years requirement found in the JD";
+  const why = rejected
+    ? `<div class="sec"><h4>Why it was filtered out</h4><div class="why" style="grid-template-columns:1fr">
+         <div class="c"><div class="l">${esc(bd.gate || "gate")}</div><div class="v" style="color:var(--bad)">${esc(bd.reason || "")}</div>
+         <div class="s">If this is wrong, press <kbd>s</kbd> to rescue it into Saved.</div></div></div></div>`
+    : `<div class="sec"><h4>Why it's here</h4><div class="why">
+         <div class="c"><div class="l">Level</div><div class="v">${esc(bd.level_label || "—")}</div><div class="s">${esc(level)}</div></div>
+         <div class="c"><div class="l">Location</div><div class="v">${esc(bd.location_label || "—")}</div><div class="s">${esc(d.location)}</div></div>
+         <div class="c"><div class="l">Role</div><div class="v">${esc(bd.domain_label || "—")}</div><div class="s">${d.tier === "STRETCH" ? esc((d.summary_reasons || [])[0] || "") : "Engineering IC role"}</div></div>
+       </div></div>
+       <div class="sec"><h4>Match ${Math.round(d.score)}/100</h4><div class="bars">
+         ${bar("Stack", bd.stack || 0, 40)}${bar("Domain", bd.domain || 0, 25)}${bar("Level", bd.level || 0, 20)}${bar("Location", bd.location || 0, 5)}
+       </div>
+       <div class="tags" style="margin-top:12px">${(d.key_technologies || []).map((t) => `<span class="tag s">✓ ${esc(t)}</span>`).join("")}
+         ${(bd.core_missing || []).map((t) => `<span class="tag" style="opacity:.6">${esc(t)}</span>`).join("")}</div></div>`;
+
+  const pipeBtns = st === "applied" || st === "interviewing" || st === "offer"
+    ? `<button class="btn" data-act="interviewing">Interviewing <kbd>i</kbd></button><button class="btn" data-act="offer">Offer</button>`
+    : "";
+  el.innerHTML = `<div class="d-wrap">
+    <button class="btn ghost back" id="backBtn">← Back</button>
+    <div class="d-co"><b>${esc(d.company)}</b><span>·</span><span>${esc(d.location)}</span><span>·</span><span>found ${ago(d.discovered_at)}</span></div>
+    <h1 class="d-title">${esc(d.title)}</h1>
+    <div class="actions">
+      ${(() => { const sup = autofillSupport(d); return `<button class="btn primary" id="prepBtn" title="${esc(sup.note || "Opens the application form and autofills it")}">${sup.label}${sup.level === "basic" ? " <span style='opacity:.75;font-size:11px'>(basic)</span>" : ""} <kbd>p</kbd></button>`; })()}
+      ${autofillSupport(d).level !== "none" ? `<button class="btn" id="apBtn" title="Opens Chrome, fills the application, asks you what it can't answer, and stops for your review. You click Submit.">Autopilot ▶ <kbd>f</kbd></button>` : ""}
+      <a class="btn" href="${esc(d.url)}" target="_blank" rel="noopener" id="applyLink">Posting ↗ <kbd>o</kbd></a>
+      <button class="btn" id="refBtn">Referral <kbd>r</kbd></button>
+      <button class="btn" data-act="pending">Save <kbd>s</kbd></button>
+      <button class="btn" data-act="applied">Applied <kbd>a</kbd></button>
+      ${pipeBtns}
+      <button class="btn ghost" data-act="archived">Skip <kbd>x</kbd></button>
+      <span class="spacer"></span>
+      ${live.live === false ? `<span class="status-badge closed">Posting closed</span>` : ""}
+      <span class="status-badge ${st}">${STATUS_LABEL[st] || st}${live.applied_at ? " · " + esc(live.applied_at) : ""}</span>
+    </div>
+    <div class="applybar" id="applyBar"><span>Did you submit the application? (Autofill marks it automatically when you click Submit.)</span>
+      <button class="btn primary" data-act="applied">Yes, mark applied</button><button class="btn ghost" id="notYet">Not yet</button></div>
+    ${apPanel(id)}
+    ${why}
+    ${mailForJob(live)}
+    <div class="sec"><h4>Notes</h4><textarea class="notes" id="notes" placeholder="Referral, recruiter name, resume version…">${esc(live.notes || "")}</textarea></div>
+    <div class="sec"><h4>Description</h4><div class="desc">${descHtml(d.blocks || []) || `<p style="color:var(--ink-3)">No description captured — open the posting.</p>`}</div></div>
+  </div>`;
+  el.classList.add("open");
+  if (!keepScroll) el.scrollTop = 0;
+}
+
+function renderHealth() {
+  const h = S.health; if (!h) return;
+  const fails = h.sources.filter((s) => s.error).length;
+  const never = h.sources.filter((s) => !s.last_success_at && !s.error).length;
+  const last = h.last_run;
+  const dot = $("#healthDot");
+  dot.className = "dot" + (h.crawl.running ? " spin" : fails ? (fails > 4 ? " bad" : " warn") : "");
+  if (h.crawl.running) $("#healthTxt").textContent = (h.crawl.daily ? "Daily run: " : "") + (h.crawl.phase || "Crawling") + " · " + ago(h.crawl.started_at).replace(" ago", "");
+  else $("#healthTxt").textContent = `Crawled ${last ? ago(last.started_at) : "never"} · ${h.sources.length - fails - never}/${h.sources.length} sources OK`;
+  $("#crawlBtn").disabled = h.crawl.running;
+}
+function showSources() {
+  const h = S.health; if (!h) return;
+  const rows = h.sources.slice().sort((a, b) => (!!b.error - !!a.error) || (b.count || 0) - (a.count || 0)).map((s) => `<tr>
+      <td><span class="dot ${s.error ? "bad" : s.last_success_at ? "" : "warn"}" style="display:inline-block;margin-right:7px"></span>${esc(s.company)}</td>
+      <td style="color:var(--ink-3)">${esc(s.type)}</td>
+      <td class="num">${s.count ?? "—"}</td>
+      <td>${s.error ? `<div class="err">${esc(s.error)}</div><div style="color:var(--ink-3);font-size:12px">last OK ${ago(s.last_success_at) || "never"}</div>` : ago(s.last_success_at)}</td></tr>`).join("");
+  $("#modal").innerHTML = `<h3>Sources</h3>
+    <div class="sub">${h.live_postings} live postings. A failed source keeps its previous jobs; they're only marked closed after a successful crawl stops listing them.
+    YC Startups and Wellfound store each job under the startup's own name, so their postings aren't auto-closed when they disappear.</div>
+    <table class="src"><tr><th>Company</th><th>Via</th><th style="text-align:right">Postings</th><th>Last crawl</th></tr>${rows}</table>
+    <div style="margin-top:14px;text-align:right"><button class="btn" onclick="closeModal()">Close <kbd>esc</kbd></button></div>`;
+  $("#scrim").classList.add("show");
+}
+function showHelp() {
+  const k = [["j / ↓", "Next job"], ["k / ↑", "Previous job"], ["p", "Prepare application (opens form + autofills)"], ["f", "Autopilot: Chrome fills it, asks you, you review + Submit"], ["v", "Jump to this job's filled Chrome tab"], ["m", "Mail: replies from companies (Gmail)"], ["t", "Today: applications Autopilot prepared"], ["r", "Get a referral (drafted message)"], ["o / Enter", "Open the posting in a new tab"], ["s", "Save (or rescue a filtered-out job)"],
+    ["a", "Mark applied"], ["i", "Mark interviewing"], ["x", "Skip"], ["u", "Move back to inbox"], ["/", "Search"], ["1–9, 0", "Switch view"], ["c", "Crawl now"], ["Esc", "Close / clear"]];
+  $("#modal").innerHTML = `<h3>Keyboard</h3><div class="sub">Triage the inbox without touching the mouse.</div>
+    <table class="src">${k.map(([a, b]) => `<tr><td style="width:120px"><kbd>${a}</kbd></td><td>${b}</td></tr>`).join("")}</table>
+    <div style="margin-top:14px;text-align:right"><button class="btn" onclick="closeModal()">Close <kbd>esc</kbd></button></div>`;
+  $("#scrim").classList.add("show");
+}
+function closeModal() { $("#scrim").classList.remove("show"); }
+
+function render() {
+  renderNav();
+  if (["insights", "profile", "prefs", "autopilot", "mail"].includes(S.view)) return;
+  renderList();
+}
+
+// ------------------------------------------------------------------ actions
+async function setView(v) {
+  S.view = v; S.sel = null;
+  store.set("view", v);
+  const wide = ["insights", "profile", "prefs", "autopilot", "mail"].includes(v);
+  document.querySelector(".main").classList.toggle("wide", wide);
+  if (wide) {
+    renderNav();
+    $("#side").classList.remove("open");
+    return v === "insights" ? renderInsights() : v === "prefs" ? renderPrefs() : v === "autopilot" ? renderAutopilot() : v === "mail" ? renderMail() : renderProfile();
+  }
+  if (v === "rejected") await loadRejected();
+  if (v === "today") { try { S.ap = (await api("/api/autopilot")).runs; } catch {} }
+  render(); renderDetail();
+  if (v === "today") pollAutopilot();
+  $("#side").classList.remove("open");
+}
+function select(id, scroll) {
+  S.sel = id; renderDetail();
+  try { history.replaceState(null, "", "#job=" + encodeURIComponent(id)); } catch {}
+  document.querySelectorAll(".row.sel").forEach((r) => r.classList.remove("sel"));
+  const row = document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
+  if (row) { row.classList.add("sel"); if (scroll) row.scrollIntoView({ block: "nearest" }); }
+}
+function move(delta) {
+  const items = visible(); if (!items.length) return;
+  const i = items.findIndex((j) => j.id === S.sel);
+  const n = i < 0 ? 0 : Math.max(0, Math.min(items.length - 1, i + delta));
+  select(items[n].id, true);
+}
+async function setStatus(id, status, { silent } = {}) {
+  const j = S.byId.get(id);
+  const prev = j ? j.status : "new";
+  if (prev === status) return;
+  const items = visible();
+  const idx = items.findIndex((x) => x.id === id);
+  const r = await api("/api/status", { id, status });
+  if (j) { j.status = r.status; j.applied_at = r.applied_at; j.status_changed_at = new Date().toISOString(); }
+  else await loadJobs();
+  if (S.view === "rejected") await loadRejected();
+  S.detail.delete(id);
+  // Advance to the next row if the job left this view.
+  const after = visible();
+  if (!after.some((x) => x.id === id)) S.sel = after.length ? after[Math.max(0, Math.min(idx, after.length - 1))].id : null;
+  render(); renderDetail();
+  if (status === "applied" || prev === "applied") loadGoal();
+  if (!silent) toast(`${STATUS_LABEL[status]}: ${(j || {}).title || "job"}`, async () => { await setStatus(id, prev, { silent: true }); S.sel = id; render(); renderDetail(); });
+}
+function openApply() {
+  const j = S.byId.get(S.sel) || S.rejected.find((x) => x.id === S.sel);
+  if (!j) return;
+  window.open(j.url, "_blank", "noopener");
+  const bar = $("#applyBar"); if (bar && j.status !== "applied") bar.classList.add("show");
+}
+async function startCrawl() {
+  pollCrawl.wasRunning = true;
+  const r = await api("/api/crawl", {});
+  toast(r.started ? "Crawl started — this takes a few minutes." : "A crawl is already running.");
+  await loadHealth(); pollCrawl();
+}
+async function pollCrawl() {
+  clearTimeout(pollCrawl.t);
+  const h = await loadHealth().catch(() => null);
+  if (h && h.crawl.running) { pollCrawl.t = setTimeout(pollCrawl, 3000); return; }
+  if (pollCrawl.wasRunning) {
+    await loadJobs(); S.detail.clear(); render();
+    const fails = h ? h.sources.filter((s) => s.error).length : 0;
+    toast(`Crawl finished${fails ? ` — ${fails} source(s) failed` : ""}.`);
+    pollAutopilot(true);                 // the daily run queues Autopilot right after the crawl
+  }
+  pollCrawl.wasRunning = false;
+}
+
+// ------------------------------------------------------------------ apply assist
+const extInstalled = () => !!document.documentElement.dataset.sieveExt;
+// How well the autofill handles the site a job's application lives on.
+function autofillSupport(j) {
+  const u = (j.apply_url || j.url || "").toLowerCase();
+  if (/greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com/.test(u)) return { level: "full", label: "Prepare application" };
+  if (/myworkdayjobs|smartrecruiters|amazon\.jobs|oraclecloud|careers\.ibm\.com|careers\.microsoft|google\.com\/about\/careers|wellfound\.com|ycombinator\.com|workatastartup/.test(u))
+    return { level: "basic", label: "Prepare application", note: "Sign-in site: click Apply there; I fill each page (Alt+Shift+F on later pages)." };
+  if (/linkedin\.com/.test(u)) return { level: "none", label: "Apply on LinkedIn ↗", note: "LinkedIn Easy Apply — autofill doesn't run on LinkedIn." };
+  return { level: "none", label: "Open application ↗", note: "Unknown application site — autofill may not run here." };
+}
+function setupHtml() {
+  return `<div class="setup"><b>One-time setup: install the autofill (2 minutes)</b>
+    <ol>
+      <li>Install <a href="https://addons.mozilla.org/firefox/addon/violentmonkey/" target="_blank" rel="noopener">Violentmonkey</a> in Firefox (a userscript manager).</li>
+      <li>Click <a href="/sieve.user.js" target="_blank">install Sieve Autofill</a> → Violentmonkey shows the script → <b>Install</b>.</li>
+      <li>Reload this page. "Prepare application" now opens the form and fills it: profile fields, resume upload,
+        AI drafts for free-text questions (yellow), and red outlines on anything that needs you. You click Submit.</li>
+    </ol></div>`;
+}
+function prepare() {
+  const j = S.byId.get(S.sel) || S.detail.get(S.sel);
+  if (!j) return;
+  const sup = autofillSupport(j);
+  const url = (j.apply_url || j.url).split("#")[0];
+  window.open(sup.level === "none" ? url : url + "#sieve", "_blank", "noopener");
+  if (j.status === "new") setStatus(j.id, "pending", { silent: true });
+  if (sup.level === "none") return toast(sup.note);
+  toast(extInstalled()
+    ? (sup.level === "full" ? "Form opened — the Sieve panel fills it. Review highlighted fields, then Submit." : sup.note)
+    : "Form opened. No Sieve panel on it? Install the autofill from the Profile page, then reload both tabs.");
+}
+async function referral() {
+  const j = S.byId.get(S.sel) || S.detail.get(S.sel);
+  if (!j) return;
+  $("#modal").innerHTML = `<h3>Get a referral</h3><div class="sub">Drafting a message…</div>`;
+  $("#scrim").classList.add("show");
+  try {
+    const r = await api("/api/referral", { id: j.id });
+    $("#modal").innerHTML = `<h3>Get a referral · ${esc(j.company)}</h3>
+      <div class="sub">Referred candidates are far more likely to get an interview than cold applicants. Find 2–3 engineers (ideally same team or city, 2nd-degree first), send this, then apply.</div>
+      <textarea class="refmsg" id="refMsg">${esc(r.message)}</textarea>
+      <div style="font-size:12px;color:var(--ink-3);margin:6px 0 14px">${r.ai ? "AI draft from your resume + the JD. Edit freely." : "Template (AI unavailable)."} LinkedIn connection notes max out at 300 characters: <span id="refLen"></span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="btn" id="refCopy">Copy message</button>
+        <a class="btn primary" href="${esc(r.search_url)}" target="_blank" rel="noopener">Find people at ${esc(j.company)} ↗</a>
+        <button class="btn ghost" onclick="closeModal()">Close</button></div>`;
+    const len = () => { const n = $("#refMsg").value.length; $("#refLen").textContent = n + " chars"; $("#refLen").style.color = n > 300 ? "var(--warn)" : ""; };
+    $("#refMsg").addEventListener("input", len); len();
+    $("#refCopy").onclick = async () => { try { await navigator.clipboard.writeText($("#refMsg").value); toast("Copied."); } catch { $("#refMsg").select(); } };
+  } catch (e) {
+    $("#modal").innerHTML = `<h3>Get a referral</h3><div class="sub">${esc(e.message)}</div><button class="btn" onclick="closeModal()">Close</button>`;
+  }
+}
+
+// ------------------------------------------------------------------ insights / profile pages
+async function loadGoal(full) {
+  try {
+    const r = await api("/api/insights" + (full ? "" : "?part=pipeline"));
+    if (full) S.insights = r;
+    const p = r.pipeline;
+    $("#goalTxt").textContent = `Today ${p.applied_today}/${p.goal}${p.streak ? ` · ${p.streak}d streak` : ""}`;
+    $("#goalPill").style.borderColor = p.applied_today >= p.goal ? "var(--good)" : "";
+  } catch {}
+}
+async function renderInsights() {
+  $("#list").innerHTML = `<div class="page"><h2>Insights</h2><p class="lead">Loading…</p></div>`;
+  await loadGoal(true);
+  if (S.view !== "insights") return;   // user navigated away while this was loading
+  if (!S.insights) { $("#list").innerHTML = `<div class="page"><h2>Insights</h2><p class="lead">Couldn't load insights.</p></div>`; return; }
+  const { radar, pipeline: p } = S.insights;
+  const inbox = S.jobs.filter((j) => inView(j, "inbox") && j.live).length;
+  const max = Math.max(...radar.skills.map((x) => x.pct), 1);
+  $("#list").innerHTML = `<div class="page">
+    <h2>Insights</h2><p class="lead">What the ${radar.total_jobs} jobs that pass your filter ask for, and how your pipeline is moving.</p>
+    <div class="cards">
+      <div class="card"><div class="l">Today</div><div class="v">${p.applied_today}/${p.goal}</div><div class="s">applications vs goal</div></div>
+      <div class="card"><div class="l">Last 7 days</div><div class="v">${p.applied_week}</div><div class="s">${p.streak ? p.streak + "-day streak" : "start a streak today"}</div></div>
+      <div class="card"><div class="l">Inbox</div><div class="v">${inbox}</div><div class="s">matched, not acted on</div></div>
+      <div class="card"><div class="l">Follow up</div><div class="v">${p.follow_ups.length}</div><div class="s">applied 7+ days, no update</div></div>
+    </div>
+    <h3 style="margin:0 0 4px">Skill radar</h3>
+    <p class="lead" style="margin-bottom:8px">Share of your matched jobs that mention each skill.
+      ${radar.gaps.length ? `Biggest gaps vs your resume: <b>${radar.gaps.map((g) => esc(g.skill)).join(", ")}</b>. If you've done any of these, put it on the resume — the ATS keyword screen can't see what isn't written.` : ""}</p>
+    <div class="legend"><span><i style="background:var(--accent)"></i>on your resume</span><span><i style="background:var(--ink-3)"></i>missing</span></div>
+    <div class="radar">${radar.skills.map((x) => `<span class="t ${!x.on_resume && x.pct >= 8 ? "gap" : ""}">${esc(x.skill)}</span>
+      <span class="b"><i class="${x.on_resume ? "have" : ""}" style="width:${(x.pct / max) * 100}%"></i></span><span class="n">${x.pct}%</span>`).join("")}</div>
+    ${p.follow_ups.length ? `<h3 style="margin:24px 0 8px">Follow up</h3><table class="ans">${p.follow_ups.map((a) =>
+      `<tr><td><b>${esc(a.company)}</b> — ${esc(a.title)}</td><td>applied ${esc(a.applied_at)} · <a href="#" data-jump="${esc(a.id)}">open</a></td></tr>`).join("")}</table>` : ""}
+  </div>`;
+}
+async function renderProfile() {
+  $("#list").innerHTML = `<div class="page"><h2>Profile & autofill</h2><p class="lead">Loading…</p></div>`;
+  const [pr, an] = await Promise.all([api("/api/profile"), api("/api/answers")]);
+  if (S.view !== "profile") return;
+  const v = pr.values;
+  const important = ["notice_period", "current_ctc", "expected_ctc", "earliest_start"];
+  $("#list").innerHTML = `<div class="page">
+    <h2>Profile & autofill</h2>
+    <p class="lead">What the autofill types into application forms. Pre-filled from your resume — check it once.
+      Blank fields are left for you on the form (outlined red). Resume: ${pr.resume ? `found ✓ <span style="color:var(--ink-3)">(${esc(pr.resume_file)})</span>` : "<b style='color:var(--bad)'>not found — put a PDF in the resume folder or set RESUME_PATH in .env</b>"}</p>
+    ${extInstalled() ? `<div class="setup" style="border-color:var(--good);background:var(--good-soft)"><b>Autofill installed ✓</b> (v${esc(document.documentElement.dataset.sieveExt)}). On any application form: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> fills it.</div>` : setupHtml()}
+    <form class="form" id="profForm">${pr.fields.map(([k, label, hint]) => `<label>${esc(label)}
+      <input name="${k}" value="${esc(v[k] || "")}" placeholder="${esc(hint)}" class="${important.includes(k) && !v[k] ? "empty" : ""}"></label>`).join("")}</form>
+    <div style="margin:14px 0 26px;display:flex;gap:8px;align-items:center"><button class="btn primary" id="profSave">Save profile</button>
+      <span style="color:var(--ink-3);font-size:12.5px">Orange = most Indian application forms ask this; fill it once.</span></div>
+    <h3 style="margin:0 0 4px">Learned answers <span style="color:var(--ink-3);font-weight:400;font-size:13px">${an.answers.length}</span></h3>
+    <p class="lead" style="margin-bottom:8px">Every time you submit a form, your answers to its questions are saved here and reused on the next form with the same question. Demographic and identity questions are never saved.</p>
+    ${an.answers.length ? `<table class="ans">${an.answers.map((a) => `<tr><td>${esc(a.question)}</td><td>${esc(a.answer.slice(0, 300))}</td>
+      <td style="width:60px;text-align:right"><button class="btn ghost" data-forget="${esc(a.qnorm)}">Forget</button></td></tr>`).join("")}</table>`
+      : `<div style="color:var(--ink-3)">Nothing yet — submit your first autofilled application.</div>`}
+  </div>`;
+}
+
+
+// ------------------------------------------------------------------ mail (Gmail, read-only)
+const MAIL_KIND = { offer: ["Offer", "profile"], interview: ["Interview", "ai"], assessment: ["Assessment", "ai"], rejection: ["Rejected", "you"], received: ["Received", ""], update: ["Update", ""] };
+const MAIL_SUGGEST = { interview: "interviewing", assessment: "interviewing", offer: "offer", rejection: "archived" };
+const gmailLink = (m) => "https://mail.google.com/mail/u/0/#search/" + encodeURIComponent("rfc822msgid:" + (m.msgid || "").replace(/[<>]/g, ""));
+async function loadMail() { try { S.mail = await api("/api/mail"); } catch { S.mail = null; } return S.mail; }
+function mailRow(m, withJob) {
+  const [label, cls] = MAIL_KIND[m.kind] || [m.kind, ""];
+  const sug = MAIL_SUGGEST[m.kind], st = m.job_id && (S.byId.get(m.job_id) || {}).status;
+  const act = sug && m.job_id && st && st !== sug
+    ? `<button class="btn" data-mailst="${esc(m.job_id)}|${sug}">${sug === "archived" ? "Move to Skipped" : "Mark " + (STATUS_LABEL[sug] || sug)}</button>` : "";
+  return `<div class="ap-card ${m.kind === "interview" || m.kind === "assessment" || m.kind === "offer" ? "needs" : ""}" style="margin:0 0 10px">
+    <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><span class="chip ${cls}">${label}</span><b>${esc(m.company || "")}</b>
+      <span style="color:var(--ink-3);font-size:12.5px">${esc(m.received_at || "")}${!m.seen ? " · <b style='color:var(--accent)'>new</b>" : ""}</span><span style="flex:1"></span>
+      ${withJob && m.job_id ? `<a href="#" data-jump="${esc(m.job_id)}" style="font-size:12.5px;color:var(--accent)">${esc((m.title || "open job").slice(0, 50))}</a>` : ""}</div>
+    <div style="margin:4px 0 2px;font-weight:600">${esc(m.subject || "")}</div>
+    <div style="color:var(--ink-3);font-size:12.5px">${esc(m.sender || "")}</div>
+    <div style="color:var(--ink-2);margin:6px 0">${esc((m.snippet || "").slice(0, 260))}…</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="${gmailLink(m)}" target="_blank" rel="noopener">Open in Gmail ↗</a>${act}</div></div>`;
+}
+function mailForJob(j) {
+  const ev = (S.mail && S.mail.events || []).filter((m) => m.job_id === j.id || (m.company && m.company === j.company));
+  return ev.length ? `<div class="sec"><h4>Emails from ${esc(j.company)}</h4>${ev.slice(0, 5).map((m) => mailRow(m, false)).join("")}</div>` : "";
+}
+async function renderMail() {
+  $("#list").innerHTML = `<div class="page"><h2>Mail</h2><p class="lead">Loading…</p></div>`;
+  const m = await loadMail();
+  if (S.view !== "mail") return;
+  const prof = (S.profileVals || {});
+  if (!m || !m.configured) {
+    $("#list").innerHTML = `<div class="page"><h2>Mail</h2>
+      <p class="lead">Connect your Gmail and the board picks out replies from companies you applied to — application received, assessment, interview,
+        rejection, offer — matches each to its job, and pings you on the desktop for interviews, assessments and offers.
+        Checked every 10 minutes, and <b>nothing leaves this laptop</b>: mail is classified here with keyword rules, no AI. Once you've seen an email here, it is marked read in Gmail and labelled <b>Sieve</b>, so anything still unread in Gmail is something the board didn't show you. Your other mail is never touched.</p>
+      <div class="setup"><b>One-time setup (2 minutes)</b><ol style="margin:6px 0 0 18px;padding:0">
+        <li>Google account → Security → turn on <b>2-Step Verification</b> (app passwords need it).</li>
+        <li>Open <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>, name it “Sieve”, and copy the 16-letter password.</li>
+        <li>Paste it below. It is saved only in <code>~/.config/sieve/gmail.json</code> (readable by you only). Revoke it on the same Google page any time.</li></ol></div>
+      <form class="form" id="mailForm" onsubmit="return false" style="margin-top:14px">
+        <label>Gmail address<input name="user" id="mailUser" value="${esc(prof.email || "")}" placeholder="you@gmail.com" autocomplete="username"></label>
+        <label>App password<input name="app_password" id="mailPw" type="password" placeholder="xxxx xxxx xxxx xxxx" autocomplete="off"></label></form>
+      <div style="margin:12px 0"><button class="btn primary" id="mailConnect">Connect Gmail</button></div></div>`;
+    return;
+  }
+  const ev = m.events || [];
+  $("#list").innerHTML = `<div class="page"><h2>Mail <span style="color:var(--ink-3);font-weight:400;font-size:14px">${esc(m.account || "")}</span></h2>
+    <p class="lead">Replies from companies you saved or applied to, newest first. Checked every 10 minutes${m.last_check ? `; last check ${esc(m.last_check)}` : ""}.
+      Opening this page marks these emails read in Gmail (label <b>Sieve</b>). Buttons suggest the status change; nothing changes until you click.</p>
+    ${m.last_error ? `<div class="setup" style="border-color:var(--bad)"><b>Last check failed:</b> ${esc(m.last_error)}</div>` : ""}
+    <div style="display:flex;gap:8px;margin:0 0 14px"><button class="btn primary" id="mailCheck">Check now</button><button class="btn ghost" id="mailDisc">Disconnect</button></div>
+    ${ev.length ? ev.map((x) => mailRow(x, true)).join("") : `<div style="color:var(--ink-3)">No application emails yet. The first check looks back 30 days.</div>`}</div>`;
+  if (m.unseen) { api("/api/mail/seen", {}).then(() => { S.mail.unseen = 0; renderNav(); }).catch(() => {}); }
+}
+
+// ------------------------------------------------------------------ autopilot
+const AP_LIVE = ["queued", "starting", "opening", "waiting_form", "filling", "needs_input", "ready"];
+const apLive = () => (S.ap || []).filter((r) => AP_LIVE.includes(r.status));
+const apActive = () => apLive()[0];
+const apNeedsYou = () => apLive().some((r) => r.status === "needs_input");
+async function autopilotStart() {
+  const j = S.byId.get(S.sel) || S.detail.get(S.sel);
+  if (!j) return;
+  if (autofillSupport(j).level === "none") return toast("Autopilot doesn't run on this site.");
+  try {
+    await api("/api/autopilot/start", { id: j.id });
+  } catch (e) { return toast(e.message); }
+  if (j.status === "new") { j.status = "pending"; }
+  toast("Autopilot is opening Chrome…");
+  await pollAutopilot();
+  await setView("today");
+  select(j.id, true);
+}
+async function apAnswer(id, answer, skip) {
+  await api("/api/autopilot/answer", { id: +id, answer, skip: !!skip });
+  await pollAutopilot(true);
+}
+let apTimer, apSig = "", apSubN = null;
+function apRefreshViews(force) {
+  if (S.view === "autopilot") return renderAutopilot();
+  if (S.view === "today") renderList();
+  const busy = document.activeElement && document.activeElement.closest && document.activeElement.closest("#detail input, #detail textarea");
+  if (S.sel && apRunFor(S.sel) && (force || !busy)) renderDetail(true);       // never wipe a half-typed answer
+}
+async function apFocus(runId) {
+  try { await api("/api/autopilot/focus", { run: +runId }); toast("Switching to the Chrome tab…"); }
+  catch { toast("That tab is closed. Press f on the job to open it again."); }
+}
+async function pollAutopilot(force) {
+  clearTimeout(apTimer);
+  try { S.ap = (await api("/api/autopilot")).runs; } catch { return; }
+  const live = apLive(), a = live[0];
+  const need = live.filter((r) => r.status === "needs_input").length, ready = live.filter((r) => r.status === "ready").length, busy = live.length - need - ready;
+  const pill = $("#apPill");
+  pill.style.display = a ? "" : "none";
+  if (a) {
+    $("#apTxt").textContent = "Autopilot: " + [need && `${need} need you`, ready && `${ready} ready to review`, busy && `${busy} working`].filter(Boolean).join(" · ");
+    $("#apDot").style.background = need ? "var(--warn)" : busy ? "var(--accent)" : "var(--good)";
+  }
+  renderNav();
+  // Re-render the page only when something changed, so a half-typed answer is never wiped.
+  const sig = JSON.stringify((S.ap || []).slice(0, 25).map((r) => [r.id, r.status, r.message, r.questions.map((q) => q.state)]));
+  const subN = S.ap.filter((r) => r.status === "submitted").length;
+  if (apSubN !== null && subN > apSubN) { try { await loadJobs(); } catch {} renderNav(); }   // a submit flips the job to Applied
+  apSubN = subN;
+  if (force || sig !== apSig) apRefreshViews(force);
+  apSig = sig;
+  if (a || ["autopilot", "today"].includes(S.view)) apTimer = setTimeout(pollAutopilot, 2500);
+}
+const AP_SRC = (f) => {
+  const cls = f.state === "ai" ? "ai" : f.state === "you" ? "you" : f.src === "you answered" ? "ans-by" : f.src === "profile" || f.src === "saved answer" ? "profile" : "";
+  return `<span class="chip ${cls}">${esc(f.src || f.state)}</span>`;
+};
+function apRunCard(r) {
+  const live = AP_LIVE.includes(r.status);
+  const pend = r.questions.filter((q) => q.state === "pending");
+  const cls = r.status === "needs_input" ? "needs" : r.status === "ready" ? "ready" : "";
+  const label = { queued: "Queued", starting: "Starting", opening: "Opening Chrome", waiting_form: "Waiting for the form", filling: "Filling", needs_input: "Needs you", ready: "Ready for your review", submitted: "Submitted", closed: "Closed", failed: "Failed", cancelled: "Stopped" }[r.status] || r.status;
+  const qHtml = apQuestions(r);
+  const review = apReview(r);
+  return apCardHtml(r, live, cls, label, qHtml, review);
+}
+function apQuestions(r) {
+  const pend = r.questions.filter((q) => q.state === "pending");
+  return pend.map((q) => {
+    const opts = q.options && q.options.length && q.options.length <= 12;
+    const longList = q.options && q.options.length > 12;
+    return `<div class="ap-q"><b>${esc(q.label)}</b>
+      ${opts ? `<div class="ap-opts">${q.options.map((o) => `<button class="btn" data-apid="${q.id}" data-apopt="${esc(o)}">${esc(o)}</button>`).join("")}
+        <button class="btn ghost" data-apskip="${q.id}">Skip</button></div>`
+        : `<div class="ap-opts"><input type="text" data-apinput="${q.id}" placeholder="${longList ? "Type to match the dropdown" : "Your answer"}" ${longList ? `list="dl${q.id}"` : ""} onkeydown="if(event.key==='Enter'){event.preventDefault();this.nextElementSibling.click()}">
+        <button class="btn primary" data-apq="${q.id}">Answer</button><button class="btn ghost" data-apskip="${q.id}">Skip</button>
+        ${longList ? `<datalist id="dl${q.id}">${q.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>` : ""}</div>`}
+      <div style="font-size:12px;color:var(--ink-3);margin-top:4px">Saved for next time, so you won't be asked again.</div></div>`;
+  }).join("");
+}
+function apReview(r) {
+  let review = "";
+  if (r.report && r.report.pages && r.report.pages.length) {
+    review = r.report.pages.map((pg) => `<details ${r.status === "needs_input" ? "open" : ""} style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Page ${pg.n} — what's on the form <span style="color:var(--ink-3);font-weight:400">(${pg.fields.filter((f) => f.value).length}/${pg.fields.length} filled)</span>${pg.shot ? ` · <a href="/api/autopilot/shot?run=${r.id}&page=${pg.n}" target="_blank">screenshot</a>` : ""}</summary>
+      <table class="ans" style="margin-top:6px">${pg.fields.map((f) => `<tr><td>${esc(f.label)}${f.required ? " *" : ""}</td>
+        <td>${f.value ? esc(String(f.value).slice(0, 400)) : `<span style="color:var(--bad)">— empty —</span>`}</td><td style="width:170px;text-align:right">${AP_SRC(f)}</td></tr>`).join("")}</table></details>`).join("");
+  }
+  return review;
+}
+function apCardHtml(r, live, cls, label, qHtml, review) {
+  return `<div class="ap-card ${cls}">
+    <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"><b>${esc(r.company || "")} ${r.company ? "—" : ""} ${esc(r.title || r.url.slice(0, 60))}</b>
+      <span class="chip ${r.status === "needs_input" ? "ai" : r.status === "ready" || r.status === "submitted" ? "profile" : r.status === "failed" ? "you" : ""}">${label}</span>
+      <span style="flex:1"></span>${live ? `<button class="btn ghost" data-apstop="${r.id}">Stop</button>` : ""}
+      ${r.job_id ? `<a href="#" data-jump="${esc(r.job_id)}" style="font-size:12.5px;color:var(--accent)">open job</a>` : ""}</div>
+    <div style="color:var(--ink-2);margin:4px 0 2px">${esc(r.message || "")}</div>
+    ${qHtml}${review}</div>`;
+}
+async function renderAutopilot() {
+  if (S.view !== "autopilot") return;
+  if (!S.ap) { try { S.ap = (await api("/api/autopilot")).runs; } catch (e) { S.ap = []; } }
+  if (S.view !== "autopilot") return;
+  const runs = S.ap, live = apLive();
+  const need = live.filter((r) => r.status === "needs_input"), ready = live.filter((r) => r.status === "ready"), busy = live.filter((r) => !["needs_input", "ready"].includes(r.status));
+  const done = runs.filter((r) => !AP_LIVE.includes(r.status));
+  const group = (title, list, note) => list.length ? `<h3 style="margin:22px 0 8px">${title} <span style="color:var(--ink-3);font-weight:400;font-size:13px">${list.length}</span></h3>${note ? `<p class="lead" style="margin:-4px 0 10px">${note}</p>` : ""}${list.map(apRunCard).join("")}` : "";
+  const n = (S.prefsData && S.prefsData.prefs.autopilot_batch) ?? 10;
+  $("#list").innerHTML = `<div class="page"><h2>Autopilot</h2>
+    <p class="lead">Press <kbd>f</kbd> on a job, or let it prepare your top ${n || 10} every morning after the crawl. Jobs open as <b>tabs in one Chrome window</b>, filled from your profile and resume;
+      what it can't answer shows up here. <b>You review each tab in Chrome and click Submit yourself</b> — Autopilot never does. An answer you give once is reused on the other tabs and next time.
+      Sites that need an account (Workday, Infosys…) aren't batched: sign in once and use <kbd>f</kbd> on those.</p>
+    <div style="display:flex;gap:8px;align-items:center;margin:0 0 4px;flex-wrap:wrap"><button class="btn primary" id="apBatch">Prepare my top ${n || 10} now</button>
+      <span style="color:var(--ink-3);font-size:12.5px">Best-ranked inbox jobs on one-page forms (Greenhouse / Lever / Ashby). They move to Saved. Change the daily number in Preferences.</span></div>
+    ${group("Needs your answers", need)}${group("Ready to review", ready, "The form is filled in its Chrome tab. Check it there, tick any consent box, then click Submit.")}${group("Working", busy)}${group("Finished", done.slice(0, 12))}
+    ${runs.length ? "" : `<div style="color:var(--ink-3);margin-top:16px">No runs yet. Select a job and press <kbd>f</kbd>.</div>`}</div>`;
+  if (live.length) pollAutopilot();
+}
+
+// ------------------------------------------------------------------ preferences page
+const IMP_LABEL = { 0: "Off", 1: "Nice", 2: "Good", 3: "Key" };
+const ROLE_LABEL = { 0: "Avoid", 1: "OK", 2: "Good", 3: "Target" };
+const clone = (o) => JSON.parse(JSON.stringify(o));
+function derive(y) {   // mirrors derive() in assist/prefs.py
+  y = Number(y) || 0; const e = Math.ceil(y);
+  return { eligible: e, stretch: e + 1, level2: y >= 2.5, senior: y >= 5, staff: y >= 8, entry: y < 3 };
+}
+function derivedHtml(y) {
+  const d = derive(y), yn = (ok) => ok ? `<b class="ok">shown</b>` : `<b class="no">filtered out</b>`;
+  return `Jobs asking ≤ <b>${d.eligible}</b> yrs are <b>eligible</b>; <b>${d.stretch}</b> yrs go to <b>Stretch</b>; ${d.stretch + 1}+ yrs are filtered out.<br>
+    Level II titles (SDE-2, Engineer 2, “Intermediate”): ${yn(d.level2)} · “Senior”: ${yn(d.senior)} · Staff / Principal / Lead: ${yn(d.staff)} ·
+    Management titles: <b class="no">filtered out</b> (IC roles only) · Entry-level titles: ${d.entry ? `<b class="ok">ranked high</b>` : "ranked low"}`;
+}
+const cityState = (k) => S.draft.cities.includes(k) ? "pref" : S.draft.excluded_cities.includes(k) ? "excl" : "off";
+const prefsDirty = () => JSON.stringify(S.draft) !== JSON.stringify(S.saved);
+
+function renderCriteria() {
+  const el = $("#criteria"); const d = S.prefsData; if (!el || !d) return;
+  const p = d.prefs, dv = derive(p.years), label = (k) => d.cities.find((c) => c.key === k)?.label || k;
+  const key = Object.entries(p.skills).filter(([, i]) => i === 3).map(([n]) => n);
+  el.innerHTML = `<b>Level</b> — ${p.years} yrs: JD asks ≤ ${dv.eligible} → eligible, ${dv.stretch} → stretch.<br>
+    <b>Where</b> — ${p.cities.map(label).join(", ") || "any India city"}${p.only_preferred_cities ? " only" : " + other India cities"}${p.remote_global ? ", worldwide remote" : ""}${p.excluded_cities.length ? "; not " + p.excluded_cities.map(label).join(", ") : ""}.<br>
+    <b>Roles</b> — ${(d.roles || []).filter((r) => p.roles[r.key] === 3).map((r) => r.label).join(", ") || "none targeted"}${(d.roles || []).some((r) => p.roles[r.key] === 0) ? "; avoiding " + d.roles.filter((r) => p.roles[r.key] === 0).map((r) => r.label).join(", ") : ""}.<br>
+    <b>Key skills</b> — ${key.join(", ") || "none set"}.<br><a href="#" data-view="prefs" style="color:var(--accent)">Edit preferences →</a>`;
+}
+
+function resumeBoxHtml(r) {
+  if (!r.found) return `<div class="resumebox quiet"><b>Resume not found.</b> Set RESUME_PATH in .env and I'll read it for suggestions.</div>`;
+  const y = r.years, parts = [];
+  parts.push(r.years_differs
+    ? `Experience: your resume shows <b>${y.full_time} yrs</b> full-time${y.with_internships > y.full_time ? ` (${y.with_internships} with internships)` : ""}; your setting is <b>${S.draft.years}</b>. <button class="btn" data-resume="years">Use ${y.full_time}</button>`
+    : `Experience: your resume shows ${y.full_time} yrs full-time, which matches your setting.`);
+  const add = r.skills_to_add.filter((x) => !(x in S.draft.skills));
+  if (add.length) parts.push(`On your resume but not in your skills: ${add.map((x) => `<span class="chip" data-addskill="${esc(x)}">+ ${esc(x)}</span>`).join(" ")}<button class="btn" data-resume="skills">Add all</button>`);
+  const cd = Object.entries(r.contact_diff);
+  if (cd.length) parts.push(`Your profile differs from your resume: ${cd.map(([k, v]) => `${esc(k)}: <i>${esc(v.current || "empty")}</i> → <b>${esc(v.detected)}</b>`).join("; ")} <button class="btn" data-resume="contact">Update profile</button>`);
+  return `<div class="resumebox ${r.changed ? "" : "quiet"}"><b>${r.changed ? "Your resume changed since you last reviewed it." : "Resume check"}</b>
+    <span style="color:var(--ink-3)">${esc(r.file)} · updated ${ago(new Date(r.modified * 1000).toISOString())}</span>
+    <div class="derived" style="margin-top:6px">${parts.join("<br>")}</div>
+    <div style="color:var(--ink-3);font-size:12px;margin-top:6px">Suggestions only: nothing changes until you press Save below.</div>
+    ${r.changed ? `<div style="margin-top:8px"><button class="btn" data-resume="seen" style="margin-left:0">Mark as reviewed</button></div>` : ""}</div>`;
+}
+
+function rolesHtml() {
+  return S.prefsData.roles.map((r) => { const imp = S.draft.roles[r.key];
+    return `<div class="skillrow"><div>${esc(r.label)} <span style="color:var(--ink-3);font-size:12px">${esc(r.hint)}</span></div>
+      <div class="imp">${[0, 1, 2, 3].map((i) => `<button data-role="${r.key}" data-imp="${i}" class="${imp === i ? "on" : ""}">${ROLE_LABEL[i]}</button>`).join("")}</div></div>`; }).join("");
+}
+
+function skillsHtml() {
+  const lib = S.prefsData.library, found = new Set(S.prefsData.resume.skills_found || []);
+  const mine = Object.keys(S.draft.skills).sort((a, b) => S.draft.skills[b] - S.draft.skills[a] || a.localeCompare(b));
+  const others = lib.filter((l) => !(l in S.draft.skills));
+  const row = (label) => { const imp = S.draft.skills[label] || 0;
+    return `<div class="skillrow"><div>${esc(label)} ${found.has(label) ? `<span class="tag s" title="mentioned on your resume">on resume</span>` : ""}</div>
+      <div class="imp">${[0, 1, 2, 3].map((i) => `<button data-skill="${esc(label)}" data-imp="${i}" class="${imp === i ? "on" : ""}">${IMP_LABEL[i]}</button>`).join("")}</div></div>`; };
+  return `${mine.map(row).join("") || `<div style="color:var(--ink-3)">No skills set: every job would get the same stack score.</div>`}
+    <details style="margin-top:10px"><summary style="cursor:pointer;color:var(--ink-2)">More skills (${others.length})</summary>${others.map(row).join("")}</details>
+    <div style="display:flex;gap:8px;margin-top:12px"><input class="txt" id="pfNewSkill" placeholder="Add your own skill, e.g. Haskell, Temporal, Snowflake…"><button class="btn" id="pfAddSkill">Add</button></div>`;
+}
+
+function paintPrefs() {
+  const y = $("#list").scrollTop, d = S.prefsData, p = S.draft;
+  const chips = d.cities.map((c) => { const st = cityState(c.key);
+    return `<span class="chip ${st}" data-city2="${c.key}">${st === "pref" ? "✓ " : st === "excl" ? "✕ " : ""}${esc(c.label)}</span>`; }).join(" ");
+  $("#list").innerHTML = `<div class="page"><h2>Preferences</h2>
+    <p class="lead">What counts as a good job for you. Saving re-ranks every job immediately; your Saved / Applied / notes are never touched.</p>
+    ${resumeBoxHtml(d.resume)}
+    <div class="sec2"><h3>Experience</h3><p class="hint">Years of full-time experience. Everything about level follows from this one number.</p>
+      <input class="numin" id="pfYears" type="number" min="0" max="15" step="0.1" value="${p.years}"> <span style="color:var(--ink-3)">years</span>
+      <div class="derived" id="pfDerived">${derivedHtml(p.years)}</div></div>
+    <div class="sec2"><h3>Where</h3><p class="hint">Click a city to cycle: <b style="color:var(--good)">✓ preferred</b> → <b style="color:var(--bad)">✕ excluded</b> → off. Preferred cities rank higher. A job located <i>only</i> in an excluded city is filtered out.</p>
+      <div class="chips" style="padding:0 0 10px">${chips}</div>
+      <div class="checks"><label><input type="checkbox" id="pfRemote" ${p.remote_global ? "checked" : ""}> Include remote roles that explicitly hire worldwide / APAC</label>
+      <label><input type="checkbox" id="pfOnly" ${p.only_preferred_cities ? "checked" : ""}> Only my preferred cities (filter out other Indian cities)</label></div></div>
+    <div class="sec2"><h3>Roles</h3><p class="hint">What kind of engineer you want to be, judged from the job <i>title</i>. <b>Target</b> roles rank highest, <b>Avoid</b> roles are filtered out (see them under “Filtered out”).</p>${rolesHtml()}</div>
+    <div class="sec2"><h3>Skills</h3><p class="hint"><b>Key</b> skills count most and are listed as “missing” on jobs that lack them. A job's stack score comes from which of these its description mentions.</p>${skillsHtml()}</div>
+    <div class="sec2"><h3>Autopilot</h3><p class="hint">Each morning, right after the crawl, Autopilot opens your best new jobs as tabs in one Chrome window and fills the forms, so they're ready when you sit down. It never submits. 0 turns it off.</p>
+      Prepare the top <input class="numin" id="pfBatch" type="number" min="0" max="25" step="1" value="${p.autopilot_batch ?? 10}"> jobs a day</div>
+    <div class="sec2"><h3>Title keywords</h3><p class="hint">Optional. Comma-separated words.</p>
+      <label style="display:block;font-size:12.5px;color:var(--ink-2);font-weight:500;margin-bottom:10px">Filter out titles containing<input class="txt" id="pfAvoid" value="${esc(p.avoid_title.join(", "))}" placeholder="e.g. frontend, android, QA"></label>
+      <label style="display:block;font-size:12.5px;color:var(--ink-2);font-weight:500">Rank higher when the title contains<input class="txt" id="pfBoost" value="${esc(p.boost_title.join(", "))}" placeholder="e.g. platform, infrastructure, SRE"></label></div>
+    <div class="savebar"><button class="btn primary" id="pfSave">Save & re-rank</button><button class="btn" id="pfReset">Reset to defaults</button>
+      <span id="pfStatus" style="color:var(--ink-3);font-size:12.5px">${prefsDirty() ? "Unsaved changes" : "Nothing changed"}</span></div></div>`;
+  $("#list").scrollTop = y;
+}
+
+async function renderPrefs() {
+  $("#list").innerHTML = `<div class="page"><h2>Preferences</h2><p class="lead">Loading…</p></div>`;
+  let fresh;
+  try { fresh = await api("/api/prefs"); } catch (e) { $("#list").innerHTML = `<div class="page"><h2>Preferences</h2><p class="lead">${esc(e.message)}</p></div>`; return; }
+  S.prefsData = fresh;
+  if (S.view !== "prefs") return;
+  S.saved = clone(S.prefsData.prefs); S.draft = clone(S.prefsData.prefs);
+  S.resumeChanged = S.prefsData.resume.found && S.prefsData.resume.changed;
+  renderNav(); renderCriteria(); paintPrefs();
+}
+
+async function savePrefs(prefs, { resumeSeen = true, undoTo = null } = {}) {
+  const btn = $("#pfSave"), before = S.saved;
+  if (btn) { btn.disabled = true; btn.textContent = "Re-ranking all jobs… (~20s)"; }
+  try {
+    const r = await api("/api/prefs", { prefs, mark_resume_seen: resumeSeen });
+    await Promise.all([loadJobs(), loadRejected(), loadGoal()]); S.detail.clear();
+    const b = r.before, a = r.after, dl = (x, y) => (y - x >= 0 ? "+" : "") + (y - x);
+    toast(`Re-ranked in ${r.seconds}s · Inbox ${b.inbox} → ${a.inbox} (${dl(b.inbox, a.inbox)}) · Stretch ${b.stretch} → ${a.stretch} (${dl(b.stretch, a.stretch)})`,
+      undoTo === null ? () => savePrefs(before, { resumeSeen: false, undoTo: false }) : null);
+    await renderPrefs();
+  } catch (e) { toast(e.message); if (btn) { btn.disabled = false; btn.textContent = "Save & re-rank"; } }
+}
+
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-role],[data-skill],[data-city2],[data-addskill],[data-resume],#pfSave,#pfReset,#pfAddSkill");
+  if (!t || S.view !== "prefs" || !S.draft) return;
+  if (t.dataset.role) { S.draft.roles[t.dataset.role] = +t.dataset.imp; return paintPrefs(); }
+  if (t.dataset.skill) { const i = +t.dataset.imp; i ? (S.draft.skills[t.dataset.skill] = i) : delete S.draft.skills[t.dataset.skill]; return paintPrefs(); }
+  if (t.dataset.city2) {
+    const k = t.dataset.city2, st = cityState(k);
+    S.draft.cities = S.draft.cities.filter((c) => c !== k); S.draft.excluded_cities = S.draft.excluded_cities.filter((c) => c !== k);
+    if (st === "off") S.draft.cities.push(k); else if (st === "pref") S.draft.excluded_cities.push(k);
+    return paintPrefs();
+  }
+  if (t.dataset.addskill) { S.draft.skills[t.dataset.addskill] = 2; return paintPrefs(); }
+  if (t.id === "pfAddSkill") { const v = $("#pfNewSkill").value.trim(); if (v) S.draft.skills[v.slice(0, 40)] = 2; return paintPrefs(); }
+  if (t.dataset.resume) {
+    const r = S.prefsData.resume, what = t.dataset.resume;
+    if (what === "years") S.draft.years = r.years.full_time;
+    if (what === "skills") r.skills_to_add.forEach((x) => { if (!(x in S.draft.skills)) S.draft.skills[x] = 2; });
+    if (what === "contact") {
+      const values = Object.fromEntries(Object.entries(r.contact_diff).map(([k, v]) => [k, v.detected]));
+      await api("/api/profile", { values }); toast("Profile updated from your resume."); return renderPrefs();
+    }
+    if (what === "seen") { await api("/api/resume/seen", {}); toast("Marked as reviewed."); return renderPrefs(); }
+    return paintPrefs();
+  }
+  if (t.id === "pfSave") return savePrefs(S.draft);
+  if (t.id === "pfReset") { if (!confirm("Reset all preferences to the defaults and re-rank?")) return;
+    const before = S.saved; $("#pfSave").disabled = true;
+    try { const r = await api("/api/prefs/reset", {}); await Promise.all([loadJobs(), loadRejected(), loadGoal()]); S.detail.clear();
+      toast(`Reset · Inbox ${r.before.inbox} → ${r.after.inbox}`, () => savePrefs(before, { resumeSeen: false, undoTo: false })); await renderPrefs(); }
+    catch (err) { toast(err.message); $("#pfSave").disabled = false; } }
+});
+document.addEventListener("input", (e) => {
+  if (e.target.id !== "pfYears" || !S.draft) return;
+  S.draft.years = parseFloat(e.target.value) || 0;
+  $("#pfDerived").innerHTML = derivedHtml(S.draft.years);
+  $("#pfStatus").textContent = prefsDirty() ? "Unsaved changes" : "Nothing changed";
+});
+document.addEventListener("change", (e) => {
+  if (!S.draft || S.view !== "prefs") return;
+  const words = (v) => v.split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
+  if (e.target.id === "pfRemote") S.draft.remote_global = e.target.checked;
+  else if (e.target.id === "pfOnly") S.draft.only_preferred_cities = e.target.checked;
+  else if (e.target.id === "pfBatch") S.draft.autopilot_batch = Math.max(0, Math.min(25, parseInt(e.target.value) || 0));
+  else if (e.target.id === "pfAvoid") S.draft.avoid_title = words(e.target.value);
+  else if (e.target.id === "pfBoost") S.draft.boost_title = words(e.target.value);
+  else return;
+  $("#pfStatus").textContent = prefsDirty() ? "Unsaved changes" : "Nothing changed";
+});
+
+// ------------------------------------------------------------------ events
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-view],[data-city],[data-co],[data-gate],[data-sort],[data-act],[data-jump],[data-forget],.row,#backBtn,#notYet,#healthPill,#goalPill,#crawlBtn,#menuBtn,#toastUndo,#prepBtn,#refBtn,#profSave,#apBtn,#apPill,#apBatch,#mailConnect,#mailCheck,#mailDisc,[data-mailst],[data-apq],[data-apskip],[data-apstop],[data-apopt],[data-apfocus]");
+  if (!t) { if (e.target.id === "scrim") closeModal(); return; }
+  if (t.dataset.view) return setView(t.dataset.view);
+  if (t.dataset.jump) { e.preventDefault(); await setView("applied"); return select(t.dataset.jump, true); }
+  if (t.dataset.forget) { await api("/api/answers/delete", { qnorm: t.dataset.forget }); toast("Forgotten."); return renderProfile(); }
+  if (t.id === "prepBtn") return prepare();
+  if (t.id === "apBtn") return autopilotStart();
+  if (t.id === "apPill") return setView("today");
+  if (t.id === "mailConnect") {
+    t.disabled = true; t.textContent = "Connecting…";
+    try { await api("/api/mail/connect", { user: $("#mailUser").value, app_password: $("#mailPw").value }); toast("Gmail connected. Looking back 30 days…"); setTimeout(() => S.view === "mail" && renderMail(), 8000); }
+    catch (err) { toast(err.message); }
+    return renderMail();
+  }
+  if (t.id === "mailCheck") { t.disabled = true; t.textContent = "Checking…"; try { const r = await api("/api/mail/check", {}); toast(`${r.new || 0} new application email(s).`); } catch (err) { toast(err.message); } return renderMail(); }
+  if (t.id === "mailDisc") { await api("/api/mail/disconnect", {}); toast("Gmail disconnected. Also revoke the app password in your Google account."); return renderMail(); }
+  if (t.dataset.mailst) { const [id, st] = t.dataset.mailst.split("|"); await setStatus(id, st); return S.view === "mail" ? renderMail() : renderDetail(true); }
+  if (t.dataset.apfocus) return apFocus(t.dataset.apfocus);
+  if (t.id === "apBatch") { t.disabled = true; t.textContent = "Queuing…"; try { const r = await api("/api/autopilot/batch", { n: (S.prefsData && S.prefsData.prefs.autopilot_batch) || 10 }); toast(r.queued.length ? `Autopilot is opening ${r.queued.length} applications in Chrome…` : "No new eligible jobs on supported forms."); await loadJobs(); } catch (e) { toast(e.message); } return pollAutopilot(true); }
+  if (t.dataset.apq) { const inp = document.querySelector(`input[data-apinput="${t.dataset.apq}"]`); const v = inp && inp.value.trim(); if (!v) return toast("Type an answer first."); return apAnswer(t.dataset.apq, v); }
+  if (t.dataset.apopt !== undefined) return apAnswer(t.dataset.apid, t.dataset.apopt);
+  if (t.dataset.apskip) return apAnswer(t.dataset.apskip, null, true);
+  if (t.dataset.apstop) { await api("/api/autopilot/stop", { run: +t.dataset.apstop }); toast("Autopilot stopped."); return pollAutopilot(); }
+  if (t.id === "refBtn") return referral();
+  if (t.id === "goalPill") return setView("insights");
+  if (t.id === "profSave") {
+    const values = Object.fromEntries(new FormData($("#profForm")).entries());
+    await api("/api/profile", { values }); toast("Profile saved."); return renderProfile();
+  }
+  if (t.dataset.city !== undefined) { S.city = S.city === t.dataset.city ? "" : t.dataset.city; return render(); }
+  if (t.dataset.co !== undefined) { S.companies.has(t.dataset.co) ? S.companies.delete(t.dataset.co) : S.companies.add(t.dataset.co); return render(); }
+  if (t.dataset.gate !== undefined) { S.rejGate = t.dataset.gate; await loadRejected(); return render(); }
+  if (t.dataset.sort) { S.sort = t.dataset.sort; document.querySelectorAll("#sortSeg button").forEach((b) => b.classList.toggle("on", b === t)); store.set("sort", S.sort); return renderList(); }
+  if (t.dataset.act) return setStatus(S.sel, t.dataset.act);
+  if (t.classList.contains("row")) return select(t.dataset.id);
+  if (t.id === "applyLink") return;
+  if (t.id === "backBtn") { S.sel = null; return renderDetail(); }
+  if (t.id === "notYet") return $("#applyBar").classList.remove("show");
+  if (t.id === "healthPill") return showSources();
+  if (t.id === "crawlBtn") return startCrawl();
+  if (t.id === "menuBtn") return $("#side").classList.toggle("open");
+  if (t.id === "toastUndo") { $("#toast").classList.remove("show"); const u = S.undo; S.undo = null; if (u) u(); }
+});
+document.addEventListener("click", (e) => { if (e.target.closest("#applyLink")) setTimeout(() => { const b = $("#applyBar"); const j = S.byId.get(S.sel); if (b && (!j || j.status !== "applied")) b.classList.add("show"); }, 50); });
+document.addEventListener("focusout", async (e) => {
+  if (e.target.id !== "notes" || !S.sel) return;
+  const notes = e.target.value;
+  const j = S.byId.get(S.sel);
+  if (j && (j.notes || "") === notes) return;
+  await api("/api/notes", { id: S.sel, notes });
+  if (j) j.notes = notes;
+  toast("Note saved.");
+});
+let qTimer;
+$("#q").addEventListener("input", (e) => {
+  clearTimeout(qTimer);
+  qTimer = setTimeout(async () => { S.q = e.target.value.trim(); if (S.view === "rejected") await loadRejected(); renderList(); renderNav(); }, 120);
+});
+$("#freshOnly").addEventListener("change", (e) => { S.freshOnly = e.target.checked; render(); });
+$("#liveOnly").addEventListener("change", (e) => { S.liveOnly = e.target.checked; render(); });
+
+document.addEventListener("keydown", (e) => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (e.key === "Escape") {
+    if ($("#scrim").classList.contains("show")) return closeModal();
+    if (typing) return document.activeElement.blur();
+    if (S.sel && $("#detail").classList.contains("open") && innerWidth <= 1100) { S.sel = null; return renderDetail(); }
+    return;
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key;
+  const v = VIEWS.find((x) => x.key === k);
+  if (v) { e.preventDefault(); return setView(v.id); }
+  const acts = { s: "pending", a: "applied", x: "archived", u: "new", i: "interviewing" };
+  if (k === "j" || k === "ArrowDown") { e.preventDefault(); return move(1); }
+  if (k === "k" || k === "ArrowUp") { e.preventDefault(); return move(-1); }
+  if (k === "/") { e.preventDefault(); return $("#q").focus(); }
+  if (k === "?") return showHelp();
+  if (k === "c") return startCrawl();
+  if (k === "p" && S.sel) { e.preventDefault(); return prepare(); }
+  if (k === "f" && S.sel) { e.preventDefault(); return autopilotStart(); }
+  if (k === "v" && S.sel) { const r = apRunFor(S.sel); if (r && AP_LIVE.includes(r.status)) { e.preventDefault(); return apFocus(r.id); } return; }
+  if (k === "r" && S.sel) { e.preventDefault(); return referral(); }
+  if ((k === "o" || k === "Enter") && S.sel) { e.preventDefault(); return openApply(); }
+  if (acts[k] && S.sel) { e.preventDefault(); return setStatus(S.sel, acts[k]); }
+});
+
+window.addEventListener("hashchange", async () => {
+  const id = decodeURIComponent((location.hash.match(/#job=(.+)/) || [])[1] || "");
+  if (!id || id === S.sel) return;
+  const j = S.byId.get(id);
+  if (j && !inView(j, S.view)) await setView(VIEWS.find((x) => inView(j, x.id))?.id || S.view);
+  select(id, true);
+});
+
+// ------------------------------------------------------------------ boot
+(async function boot() {
+  S.lastVisit = store.get("lastVisit", null);
+  S.sort = store.get("sort", "match");
+  document.querySelectorAll("#sortSeg button").forEach((b) => b.classList.toggle("on", b.dataset.sort === S.sort));
+  // "New since last visit" compares against the previous session, not this one.
+  store.set("lastVisit", new Date().toISOString().slice(0, 19));
+  try {
+    await Promise.all([loadJobs(), loadHealth(), loadRejected(), loadGoal()]);
+    api("/api/prefs").then((d) => { S.prefsData = d; S.resumeChanged = d.resume.found && d.resume.changed; renderNav(); renderCriteria(); }).catch(() => {});
+  } catch (e) {
+    $("#list").innerHTML = `<div class="empty"><h4>Can't reach the server.</h4>Run <code>python main.py serve</code> and reload.</div>`;
+    return;
+  }
+  try { S.ap = (await api("/api/autopilot")).runs; } catch { S.ap = []; }
+  const deep0 = (location.hash.match(/#job=(.+)/) || [])[1];
+  const v = !deep0 && apLive().length ? "today" : store.get("view", "inbox");
+  await setView(VIEWS.some((x) => x.id === v) ? v : "inbox");
+  const deep = decodeURIComponent((location.hash.match(/#job=(.+)/) || [])[1] || "");
+  if (deep) {
+    const j = S.byId.get(deep);
+    if (j && !inView(j, S.view)) { S.view = VIEWS.find((x) => inView(j, x.id))?.id || S.view; render(); }
+    select(deep, true);
+  }
+  if (S.health && S.health.crawl.running) { pollCrawl.wasRunning = true; pollCrawl(); }
+  api("/api/autopilot").then((d) => { S.ap = d.runs; if (apActive()) pollAutopilot(); }).catch(() => {});
+  api("/api/profile").then((d) => { S.profileVals = d.values; }).catch(() => {});
+  loadMail().then(renderNav);
+  setInterval(() => loadMail().then(renderNav), 120000);
+  setInterval(() => loadHealth().then((h) => { if (h.crawl.running && !pollCrawl.wasRunning) { pollCrawl.wasRunning = true; pollCrawl(); } }).catch(() => {}), 15000);
+})();
+</script>
+</body>
+</html>

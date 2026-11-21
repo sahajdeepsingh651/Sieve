@@ -6,10 +6,13 @@ from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RESUME_PATH = os.path.expanduser("~/Downloads/resumes/latest/Software_Engineer_Sahaj.pdf")
+DEFAULT_RESUME_PATH = os.path.expanduser("~/Downloads/resumes/latest/resume.pdf")
 
 class ResumeParser:
-    def __init__(self, resume_path: str = DEFAULT_RESUME_PATH):
+    def __init__(self, resume_path: Optional[str] = None):
+        if resume_path is None:
+            from assist.profile import resume_path as resolve   # same lookup the board uses
+            resume_path = resolve() or DEFAULT_RESUME_PATH
         self.resume_path = os.path.expanduser(resume_path)
         self._cached_profile = None
         self._last_mtime = None
@@ -60,7 +63,7 @@ class ResumeParser:
                 techs.append(t)
 
         return {
-            "name": "Sahaj Deep Singh",
+            "name": "Candidate",
             "experience_years": 1.42,  # 1 year 5 months
             "experience_level": "Early Mid-Level (1-2 years)",
             
@@ -80,19 +83,17 @@ class ResumeParser:
                 "senior", "sr.", "sr ", "sr-", "staff", "principal", "lead",
                 "architect", "manager", "director", "head of", "vp", "fellow",
                 "distinguished", "sde 3", "sde iii", "software engineer 3",
-                "software engineer iii", "sde 2", "sde ii", "software engineer 2",
-                "software engineer ii", "level 6", "l6", "l5", "e5", "e6",
+                "software engineer iii", "level 6", "l6", "l5", "e5", "e6",
                 "team lead", "tech lead"
             ],
 
-            # High value skills extracted directly from Sahaj's resume
+            # High value skills extracted directly from the resume
             "skills": sorted(list(set(languages + techs))),
             
-            # Locations: Bangalore, Pune, Hyderabad, Nashik, Mumbai, Delhi, Remote/Global (Chennai removed per preference)
+            # Locations: Bangalore, Pune, Hyderabad, Nashik, Mumbai, Delhi/NCR, India (Chennai removed)
             "preferred_locations": [
                 "bengaluru", "bangalore", "pune", "mumbai", "hyderabad",
-                "nashik", "noida", "gurgaon", "delhi", "india",
-                "remote", "hybrid"
+                "nashik", "noida", "gurgaon", "delhi", "india"
             ],
             "excluded_locations": ["chennai"],
             
@@ -111,7 +112,7 @@ class ResumeParser:
 
     def _default_fallback_profile(self) -> Dict[str, Any]:
         return {
-            "name": "Sahaj Deep Singh",
+            "name": "Candidate",
             "experience_years": 1.42,
             "experience_level": "Early Mid-Level (1-2 years)",
             "target_roles": [

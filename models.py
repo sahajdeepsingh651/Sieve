@@ -20,6 +20,7 @@ class Job(BaseModel):
     summary_reasons: List[str] = Field(default_factory=list)
     key_technologies: List[str] = Field(default_factory=list)
     seniority: Optional[str] = None
+    min_experience: float = 2.0
     is_remote: bool = False
     
     # Status tracking
@@ -30,7 +31,7 @@ class Job(BaseModel):
 
 class CompanyConfig(BaseModel):
     name: str
-    crawler_type: str  # greenhouse, workday, smartrecruiters, lever, amazon, atlassian, linkedin, web_crawler
+    crawler_type: str  # see crawlers/registry.py CRAWLER_MAP
     endpoint_or_slug: str
     additional_params: Dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True

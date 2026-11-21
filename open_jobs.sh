@@ -23,31 +23,37 @@ mkdir -p "${REPORTS_DIR}"
 
 # Helper: start local server if not running
 start_server_if_needed() {
-    if ! curl -s "http://127.0.0.1:${PORT}/api/summary" > /dev/null 2>&1; then
-        echo "🚀 Starting local UI server at ${URL}..."
-        nohup "${SCRIPT_DIR}/.venv/bin/python" "${SCRIPT_DIR}/server.py" >> "${SCRIPT_DIR}/logs/server.log" 2>&1 &
-        sleep 0.5
+    if curl -s "http://127.0.0.1:${PORT}/api/health" > /dev/null 2>&1; then
+        return
     fi
+    echo "🚀 Starting the job board at ${URL}..."
+    # Prefer the systemd user service (single owner of the port); fall back to a plain background process.
+    if systemctl --user cat job-crawler-ui.service > /dev/null 2>&1; then
+        systemctl --user start job-crawler-ui.service
+    else
+        nohup "${SCRIPT_DIR}/.venv/bin/python" "${SCRIPT_DIR}/server.py" >> "${SCRIPT_DIR}/logs/server.log" 2>&1 &
+    fi
+    for _ in $(seq 1 20); do
+        curl -s "http://127.0.0.1:${PORT}/api/health" > /dev/null 2>&1 && return
+        sleep 0.5
+    done
 }
 
-# Ensure reports exist
-if [[ ! -f "$HTML_FILE" ]]; then
-    "${SCRIPT_DIR}/.venv/bin/python" "${SCRIPT_DIR}/main.py" digest > /dev/null 2>&1 || true
-fi
-
 # Case 1: Direct multi-tab launch with count (e.g., ./open_jobs.sh 5 or ./open_jobs.sh --tabs)
+# Pulls the top live, matched jobs straight from jobs.db (rejected / stretch / closed are excluded).
 if [[ $# -ge 1 && ("$1" =~ ^[0-9]+$ || "$1" == "--tabs") ]]; then
     COUNT=10
     if [[ "$1" =~ ^[0-9]+$ ]]; then
         COUNT="$1"
     fi
-    start_server_if_needed
-    if [[ -f "$LINKS_FILE" ]]; then
-        mapfile -t URLS < <(head -n "$COUNT" "$LINKS_FILE")
-        echo "🚀 Opening top ${#URLS[@]} jobs into Firefox tabs..."
-        firefox "${URLS[@]}" &
-        exit 0
+    mapfile -t URLS < <("${SCRIPT_DIR}/.venv/bin/python" "${SCRIPT_DIR}/main.py" urls -l "$COUNT" 2>/dev/null)
+    if [[ ${#URLS[@]} -eq 0 ]]; then
+        echo "❌ No matching jobs found."
+        exit 1
     fi
+    echo "🚀 Opening top ${#URLS[@]} jobs into Firefox tabs..."
+    firefox "${URLS[@]}" &
+    exit 0
 fi
 
 # Case 2: User passed a file argument (e.g. ./open_jobs.sh reports/daily_digest_2026-10-18.md)
@@ -72,5 +78,5 @@ fi
 
 # Default Case: Start server and open Interactive UI in Firefox
 start_server_if_needed
-echo "🌐 Opening Interactive Job Dashboard (with Checkboxes & Multi-Tab Launcher) in Firefox..."
+echo "🌐 Opening the job board at ${URL} ..."
 firefox "${URL}" &

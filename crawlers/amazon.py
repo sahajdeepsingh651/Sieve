@@ -5,49 +5,46 @@ from crawlers.base import BaseCrawler
 
 logger = logging.getLogger(__name__)
 
+SEARCH = "https://www.amazon.jobs/en/search.json"
+PAGE = 100
+
+
 class AmazonCrawler(BaseCrawler):
     def crawl(self) -> List[Job]:
-        url = "https://www.amazon.jobs/en/search.json?base_query=software&result_limit=50&sort=recent"
+        query = self.config.additional_params.get("query", "software")
         jobs: List[Job] = []
-        
-        try:
-            resp = self.session.get(url, timeout=self.timeout)
+        offset, total = 0, None
+        while offset < 1500:
+            resp = self.request("GET", SEARCH, params={
+                "base_query": query, "normalized_country_code[]": "IND",
+                "result_limit": PAGE, "offset": offset, "sort": "recent"})
             if resp.status_code != 200:
-                logger.warning(f"[{self.config.name}] Amazon returned HTTP {resp.status_code}")
-                return jobs
-            
+                raise RuntimeError(f"[{self.config.name}] Amazon returned HTTP {resp.status_code}")
             data = resp.json()
-            raw_jobs = data.get("jobs", [])
-            for item in raw_jobs:
+            total = data.get("hits", 0) if total is None else total
+            page = data.get("jobs", [])
+            for item in page:
                 job_id = str(item.get("id_icims") or item.get("id"))
                 title = item.get("title", "").strip()
-                job_path = item.get("job_path", "")
-                job_url = f"https://www.amazon.jobs{job_path}"
-                
-                city = item.get("city", "")
-                country = item.get("country_code", "")
-                loc_parts = [p for p in [city, country] if p]
-                location = ", ".join(loc_parts) or "Unknown"
-                
-                department = item.get("job_category", "Software Development")
-                description = (item.get("description") or "") + "\n" + (item.get("basic_qualifications") or "")
-                posted_date = item.get("posted_date")
-                
-                is_remote = "remote" in location.lower() or "virtual" in location.lower() or "remote" in title.lower()
-                
+                location = item.get("normalized_location") or item.get("location") or "India"
+                description = "\n".join(filter(None, [
+                    item.get("description"),
+                    "Basic qualifications: " + item["basic_qualifications"] if item.get("basic_qualifications") else "",
+                    "Preferred qualifications: " + item["preferred_qualifications"] if item.get("preferred_qualifications") else "",
+                ]))
                 jobs.append(Job(
                     id=f"{self.config.name.lower()}_{job_id}",
                     company=self.config.name,
                     title=title,
-                    url=job_url,
+                    url=f"https://www.amazon.jobs{item.get('job_path', '')}",
                     location=location,
-                    department=department,
+                    department=item.get("job_category", "Software Development"),
                     description=description,
-                    posted_at=posted_date,
-                    is_remote=is_remote
+                    posted_at=item.get("posted_date"),
+                    is_remote="virtual" in location.lower() or "remote" in location.lower(),
                 ))
-            logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} jobs from Amazon.")
-        except Exception as e:
-            logger.error(f"[{self.config.name}] Error crawling Amazon: {e}")
-            
+            offset += PAGE
+            if not page or offset >= total:
+                break
+        logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} India jobs from Amazon (total {total}).")
         return jobs

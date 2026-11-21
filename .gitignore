@@ -3,3 +3,14 @@ __pycache__/
 *.pyc
 *.pyo
 logs/*.log
+.env
+
+# Autopilot screenshots/videos contain your personal details
+data/
+
+# Personal data: the job database (profile, answers, applications, mail), logs and digests stay local
+jobs.db
+*.db
+*.db-journal
+logs/
+reports/

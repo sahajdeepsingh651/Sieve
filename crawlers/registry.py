@@ -8,7 +8,19 @@ from crawlers.lever import LeverCrawler
 from crawlers.amazon import AmazonCrawler
 from crawlers.atlassian import AtlassianCrawler
 from crawlers.linkedin import LinkedInGuestCrawler
-from crawlers.web_crawler import WebScraperCrawler
+from crawlers.google import GoogleCrawler
+from crawlers.eightfold import EightfoldCrawler
+from crawlers.oracle_hcm import OracleHCMCrawler
+from crawlers.ibm import IBMCrawler
+from crawlers.ashby import AshbyCrawler
+from crawlers.yc import YCCrawler
+from crawlers.wellfound import WellfoundCrawler
+from crawlers.infosys import InfosysCrawler
+from crawlers.hashedin import HashedInCrawler
+from crawlers.vehant import VehantCrawler
+from crawlers.avature import AvatureCrawler
+from crawlers.workable import WorkableCrawler
+from crawlers.keka import KekaCrawler
 
 CRAWLER_MAP = {
     "greenhouse": GreenhouseCrawler,
@@ -18,7 +30,19 @@ CRAWLER_MAP = {
     "amazon": AmazonCrawler,
     "atlassian": AtlassianCrawler,
     "linkedin": LinkedInGuestCrawler,
-    "web_crawler": WebScraperCrawler
+    "google": GoogleCrawler,
+    "eightfold": EightfoldCrawler,
+    "oracle_hcm": OracleHCMCrawler,
+    "ibm": IBMCrawler,
+    "ashby": AshbyCrawler,
+    "yc": YCCrawler,
+    "wellfound": WellfoundCrawler,
+    "infosys": InfosysCrawler,
+    "hashedin": HashedInCrawler,
+    "vehant": VehantCrawler,
+    "avature": AvatureCrawler,
+    "workable": WorkableCrawler,
+    "keka": KekaCrawler,
 }
 
 def get_crawler(config: CompanyConfig) -> Optional[BaseCrawler]:

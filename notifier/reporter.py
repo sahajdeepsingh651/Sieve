@@ -96,8 +96,14 @@ class DigestReporter:
         report_file = os.path.join(self.output_dir, f"daily_digest_{date_str}.html")
         latest_file = os.path.join(self.output_dir, "daily_digest_latest.html")
         
+        from collections import Counter
         cards_html = []
         counts = {"new": 0, "pending": 0, "applied": 0, "archived": 0, "total": len(top_jobs)}
+        company_counts = Counter(job.company for job in top_jobs)
+        sorted_companies = sorted(company_counts.items(), key=lambda x: (-x[1], x[0]))
+
+        company_options_html = "".join(f'<option value="{c}">{c} ({cnt})</option>' for c, cnt in sorted_companies)
+        company_pills_html = "".join(f'<button type="button" class="company-pill" data-company="{c}" onclick="selectCompany(\'{c}\')">{c} <span class="pill-count">{cnt}</span></button>' for c, cnt in sorted_companies)
         
         for job in top_jobs:
             status = job.status or "new"
@@ -119,12 +125,15 @@ class DigestReporter:
             status_text = "✅ Applied" if is_applied else "⬜ Mark as Applied"
             card_extra_class = "card-applied" if is_applied else ("card-pending" if is_pending else ("card-archived" if is_archived else ""))
             
+            min_exp = getattr(job, "min_experience", 2.0)
+            exp_display = f"≤ {int(min_exp)} yr{'s' if min_exp != 1 else ''}"
             card = f"""
-            <div id="job-card-{job.id}" class="job-card {tier_class} {card_extra_class}" data-id="{job.id}" data-status="{status}">
+            <div id="job-card-{job.id}" class="job-card {tier_class} {card_extra_class}" data-id="{job.id}" data-status="{status}" data-company="{job.company}" data-min-exp="{min_exp}">
                 <div class="card-header">
                     <div class="badge-group">
                         <span class="badge {tier_class}-badge">{job.tier.replace('_', ' ')}</span>
                         <span class="score-badge">{job.score} / 100</span>
+                        <span class="badge badge-exp">⏳ {exp_display}</span>
                         <span id="badge-status-{job.id}" class="badge badge-state state-{status}">{status.upper()}</span>
                     </div>
                     <span class="company-name">{job.company}</span>
@@ -134,6 +143,7 @@ class DigestReporter:
                     <span>📍 {loc_str}</span>
                     {remote_tag}
                     <span>💼 {job.seniority or 'SDE (1-2 yrs)'}</span>
+                    <span>⏳ Exp: {exp_display}</span>
                 </div>
                 <div class="tags-row">
                     {tech_tags}
@@ -150,6 +160,7 @@ class DigestReporter:
                     <div class="quick-status-actions">
                         <button type="button" class="btn-pill btn-pill-pending {'active' if is_pending else ''}" onclick="setJobStatus('{job.id}', 'pending', this)">⏳ Pending</button>
                         <button type="button" class="btn-pill btn-pill-archive {'active' if is_archived else ''}" onclick="setJobStatus('{job.id}', 'archived', this)">📁 Archive</button>
+                        <button type="button" class="btn-pill btn-pill-delete" onclick="deleteJob('{job.id}', this)" title="Permanently delete job from database">🗑️ Delete</button>
                     </div>
                 </div>
                 <div class="card-footer">
@@ -285,6 +296,243 @@ class DigestReporter:
     .tab-btn.active .tab-count {
         background: #0f172a;
         color: #38bdf8;
+    }
+
+    /* Company Filter & Search Bar */
+    .filter-company-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        flex-wrap: wrap;
+    }
+    .company-select-wrap {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .company-select {
+        background: #0f172a;
+        color: var(--text-primary);
+        border: 1px solid var(--border-color);
+        padding: 5px 12px;
+        border-radius: 8px;
+        font-size: 0.82rem;
+        font-weight: 600;
+        cursor: pointer;
+        outline: none;
+        transition: border-color 0.2s;
+    }
+    .company-select:focus {
+        border-color: var(--accent-blue);
+    }
+    .company-pills-container {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+        max-width: 58vw;
+        padding-bottom: 2px;
+        scrollbar-width: thin;
+    }
+    .company-pill {
+        background: transparent;
+        border: 1px solid var(--border-color);
+        color: var(--text-secondary);
+        padding: 4px 10px;
+        border-radius: 14px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.2s;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+    }
+    .company-pill:hover {
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--text-primary);
+    }
+    .company-pill.active {
+        background: rgba(56, 189, 248, 0.16);
+        color: #38bdf8;
+        border-color: #38bdf8;
+    }
+    .pill-count {
+        background: rgba(255, 255, 255, 0.1);
+        padding: 0 5px;
+        border-radius: 8px;
+        font-size: 0.7rem;
+    }
+    .company-pill.active .pill-count {
+        background: rgba(56, 189, 248, 0.3);
+        color: #f8fafc;
+    }
+    .company-pill.pill-zero {
+        opacity: 0.38;
+        border-color: rgba(255, 255, 255, 0.05);
+    }
+    .company-pill.pill-zero:hover {
+        opacity: 0.85;
+    }
+    .company-pill.pill-zero .pill-count {
+        background: rgba(255, 255, 255, 0.05);
+        color: var(--text-muted);
+    }
+    .search-box-wrap {
+        margin-left: auto;
+        position: relative;
+        display: flex;
+        align-items: center;
+    }
+    .search-icon {
+        position: absolute;
+        left: 9px;
+        font-size: 0.78rem;
+        color: var(--text-secondary);
+        pointer-events: none;
+    }
+    .search-box {
+        background: #0f172a;
+        border: 1px solid var(--border-color);
+        color: var(--text-primary);
+        padding: 5px 26px 5px 28px;
+        border-radius: 8px;
+        font-size: 0.8rem;
+        width: 190px;
+        outline: none;
+        transition: all 0.2s ease;
+    }
+    .search-box:focus {
+        border-color: var(--accent-blue);
+        width: 250px;
+    }
+    .clear-search-btn {
+        position: absolute;
+        right: 8px;
+        background: transparent;
+        border: none;
+        color: var(--text-secondary);
+        cursor: pointer;
+        font-size: 0.8rem;
+        padding: 0 4px;
+    }
+    .clear-search-btn:hover {
+        color: var(--text-primary);
+    }
+    .filter-results-badge {
+        font-size: 0.78rem;
+        color: var(--text-secondary);
+        margin-left: 6px;
+        white-space: nowrap;
+    }
+
+    /* Experience Filter Bar & Slider */
+    .filter-exp-row {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        flex-wrap: wrap;
+    }
+    .exp-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .exp-title {
+        font-size: 0.82rem;
+        font-weight: 700;
+        color: #fbbf24;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    .exp-badge {
+        background: rgba(245, 158, 11, 0.15);
+        color: #fbbf24;
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        padding: 2px 10px;
+        border-radius: 12px;
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+    .exp-slider-container {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 240px;
+    }
+    .exp-slider {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 100%;
+        height: 6px;
+        border-radius: 3px;
+        background: #334155;
+        outline: none;
+        cursor: pointer;
+    }
+    .exp-slider::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #f59e0b;
+        cursor: pointer;
+        box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+        transition: transform 0.1s;
+    }
+    .exp-slider::-webkit-slider-thumb:hover {
+        transform: scale(1.2);
+    }
+    .exp-slider-ticks {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.68rem;
+        color: var(--text-secondary);
+        padding: 0 2px;
+        user-select: none;
+    }
+    .exp-slider-ticks span {
+        cursor: pointer;
+    }
+    .exp-slider-ticks span:hover {
+        color: var(--text-primary);
+    }
+    .exp-pills-wrap {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+    .exp-pill {
+        background: transparent;
+        border: 1px solid var(--border-color);
+        color: var(--text-secondary);
+        padding: 3px 10px;
+        border-radius: 14px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+    .exp-pill:hover {
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--text-primary);
+    }
+    .exp-pill.active {
+        background: rgba(245, 158, 11, 0.2);
+        color: #fbbf24;
+        border-color: #f59e0b;
+    }
+    .badge-exp {
+        background: rgba(168, 85, 247, 0.15);
+        color: #c084fc;
+        border: 1px solid rgba(168, 85, 247, 0.3);
     }
 
     .tip-box {
@@ -482,6 +730,15 @@ class DigestReporter:
         color: #cbd5e1;
         border-color: #94a3b8;
     }
+    .btn-pill-delete {
+        border-color: rgba(244, 63, 94, 0.35);
+        color: #fca5a5;
+    }
+    .btn-pill-delete:hover {
+        background: rgba(244, 63, 94, 0.2);
+        color: #f43f5e;
+        border-color: #f43f5e;
+    }
 
     .card-footer {
         border-top: 1px solid var(--border-color);
@@ -523,6 +780,36 @@ class DigestReporter:
 <script>
     const API_BASE = "http://127.0.0.1:5050";
     let currentFilter = "new";
+    let currentCompany = "all";
+    let currentSearch = "";
+    let currentMaxExp = 2; // Default to 2 years
+
+    function handleExpSlider(val) {
+        setExp(parseInt(val));
+    }
+
+    function setExp(val) {
+        currentMaxExp = parseInt(val);
+        const slider = document.getElementById("exp-slider");
+        if (slider) slider.value = currentMaxExp;
+
+        const badge = document.getElementById("exp-badge");
+        if (badge) {
+            if (currentMaxExp === 1) badge.textContent = "≤ 1 Year (Early Career / Intern)";
+            else if (currentMaxExp === 2) badge.textContent = "≤ 2 Years (Target Fit: 1.42 yrs)";
+            else if (currentMaxExp === 3) badge.textContent = "≤ 3 Years (Includes Mid-Level & IBM)";
+            else if (currentMaxExp === 4) badge.textContent = "≤ 4 Years (Mid-Level)";
+            else if (currentMaxExp === 5) badge.textContent = "≤ 5 Years (Senior/Lead)";
+            else badge.textContent = "All Experience Levels";
+        }
+
+        document.querySelectorAll(".exp-pill").forEach(p => {
+            const pExp = parseInt(p.getAttribute("data-exp"));
+            p.classList.toggle("active", pExp === currentMaxExp);
+        });
+
+        applyCombinedFilters();
+    }
 
     function showToast(text, isError = false) {
         const toast = document.getElementById("toast");
@@ -563,6 +850,39 @@ class DigestReporter:
         setJobStatus(jobId, newStatus, checkbox);
     }
 
+    async function deleteJob(jobId, element) {
+        if (!confirm("Are you sure you want to delete this job? It will be removed permanently from your database.")) {
+            return;
+        }
+        const card = document.getElementById("job-card-" + jobId);
+        try {
+            const resp = await fetch(`${API_BASE}/api/delete`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: jobId })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                removeCard(card);
+                updateCounts(data.summary);
+                showToast("🗑️ Job permanently deleted");
+            } else {
+                throw new Error(data.error || "Failed");
+            }
+        } catch (err) {
+            removeCard(card);
+            showToast("🗑️ Job removed from view");
+        }
+    }
+
+    function removeCard(card) {
+        if (!card) return;
+        card.style.transition = "all 0.3s ease";
+        card.style.opacity = "0";
+        card.style.transform = "scale(0.9)";
+        setTimeout(() => { card.remove(); }, 300);
+    }
+
     function applyCardVisualState(card, newStatus) {
         const jobId = card.getAttribute("data-id");
         card.setAttribute("data-status", newStatus);
@@ -592,44 +912,137 @@ class DigestReporter:
             if (statusText) statusText.textContent = "⬜ Mark as Applied";
         }
 
-        // Apply current active tab filter
-        if (currentFilter !== "all" && currentFilter !== newStatus) {
-            card.style.display = "none";
-        } else {
-            card.style.display = "flex";
+        // Re-apply combined filters
+        applyCombinedFilters();
+    }
+
+    function applyCombinedFilters() {
+        const cards = document.querySelectorAll(".job-card");
+        let visibleCount = 0;
+        const q = currentSearch.trim().toLowerCase();
+        const companyCounts = {};
+        const statusCounts = { new: 0, pending: 0, applied: 0, archived: 0, all: 0 };
+        let totalCompanyMatching = 0;
+
+        cards.forEach(card => {
+            const cardStatus = card.getAttribute("data-status") || "new";
+            const cardCompany = (card.getAttribute("data-company") || "").trim();
+            const cardCompLower = cardCompany.toLowerCase();
+            const cardExp = parseFloat(card.getAttribute("data-min-exp") || "2.0");
+            const cardText = card.innerText.toLowerCase();
+
+            const matchStatus = (currentFilter === "all") || (cardStatus === currentFilter);
+            const matchCompany = (currentCompany === "all") || (cardCompLower === currentCompany.toLowerCase());
+            const matchExp = (currentMaxExp >= 6) || (cardExp <= currentMaxExp);
+            const matchSearch = (!q) || (cardText.includes(q));
+
+            // Visible cards under all current filters
+            if (matchStatus && matchCompany && matchExp && matchSearch) {
+                card.style.display = "flex";
+                visibleCount++;
+            } else {
+                card.style.display = "none";
+            }
+
+            // Company count: matches the experience filter, current status tab, and search query
+            if (matchExp && matchStatus && matchSearch) {
+                companyCounts[cardCompLower] = (companyCounts[cardCompLower] || 0) + 1;
+                totalCompanyMatching++;
+            }
+
+            // Status counts for selected experience filter and search query
+            if (matchExp && matchSearch) {
+                if (statusCounts[cardStatus] !== undefined) {
+                    statusCounts[cardStatus]++;
+                }
+                statusCounts.all++;
+            }
+        });
+
+        // Sync status tab buttons & dynamic experience counts
+        document.querySelectorAll(".tab-btn").forEach(btn => {
+            btn.classList.toggle("active", btn.getAttribute("data-tab") === currentFilter);
+        });
+        const countNew = document.getElementById("count-new");
+        if (countNew) countNew.textContent = statusCounts.new || 0;
+        const countPending = document.getElementById("count-pending");
+        if (countPending) countPending.textContent = statusCounts.pending || 0;
+        const countApplied = document.getElementById("count-applied");
+        if (countApplied) countApplied.textContent = statusCounts.applied || 0;
+        const countAll = document.getElementById("count-all");
+        if (countAll) countAll.textContent = statusCounts.all || 0;
+
+        // Sync company pill buttons with dynamic counts and adaptive order
+        document.querySelectorAll(".company-pill").forEach(p => {
+            const c = p.getAttribute("data-company") || "all";
+            const pillCount = p.querySelector(".pill-count");
+            p.classList.toggle("active", c.toLowerCase() === currentCompany.toLowerCase());
+            if (c === "all") {
+                if (pillCount) pillCount.textContent = totalCompanyMatching;
+                p.style.order = -999999;
+            } else {
+                const cnt = companyCounts[c.toLowerCase()] || 0;
+                if (pillCount) pillCount.textContent = cnt;
+                p.classList.toggle("pill-zero", cnt === 0);
+                p.style.order = cnt > 0 ? -cnt : 1000;
+            }
+        });
+
+        // Sync company select dropdown with dynamic counts
+        const select = document.getElementById("company-select");
+        if (select) {
+            Array.from(select.options).forEach(opt => {
+                const optComp = opt.value;
+                if (optComp === "all") {
+                    opt.textContent = `🏢 All Companies (${totalCompanyMatching})`;
+                } else {
+                    const cnt = companyCounts[optComp.toLowerCase()] || 0;
+                    opt.textContent = `${optComp} (${cnt})`;
+                }
+            });
+            if (select.value.toLowerCase() !== currentCompany.toLowerCase()) {
+                select.value = currentCompany;
+            }
+        }
+
+        // Show/hide clear search button
+        const clearBtn = document.getElementById("clear-search-btn");
+        if (clearBtn) {
+            clearBtn.style.display = currentSearch ? "block" : "none";
+        }
+
+        // Update visible count badge
+        const countVisible = document.getElementById("count-visible");
+        if (countVisible) {
+            countVisible.textContent = visibleCount;
         }
     }
 
     function filterTab(status) {
         currentFilter = status;
-        document.querySelectorAll(".tab-btn").forEach(btn => {
-            btn.classList.toggle("active", btn.getAttribute("data-tab") === status);
-        });
+        applyCombinedFilters();
+    }
 
-        const cards = document.querySelectorAll(".job-card");
-        cards.forEach(card => {
-            const cardStatus = card.getAttribute("data-status") || "new";
-            if (status === "all") {
-                card.style.display = "flex";
-            } else if (status === cardStatus) {
-                card.style.display = "flex";
-            } else {
-                card.style.display = "none";
-            }
-        });
+    function selectCompany(company) {
+        currentCompany = company;
+        applyCombinedFilters();
+    }
+
+    function handleSearch(query) {
+        currentSearch = query;
+        applyCombinedFilters();
+    }
+
+    function clearSearch() {
+        currentSearch = "";
+        const input = document.getElementById("quick-search");
+        if (input) input.value = "";
+        applyCombinedFilters();
     }
 
     function updateCounts(summary) {
         if (!summary) return;
-        const countNew = document.getElementById("count-new");
-        const countPending = document.getElementById("count-pending");
-        const countApplied = document.getElementById("count-applied");
-        const countAll = document.getElementById("count-all");
-        
-        if (countNew) countNew.textContent = summary.new || 0;
-        if (countPending) countPending.textContent = summary.pending || 0;
-        if (countApplied) countApplied.textContent = summary.applied || 0;
-        if (countAll) countAll.textContent = summary.total || 0;
+        applyCombinedFilters();
     }
 
     function openTabs(limit) {
@@ -665,7 +1078,7 @@ class DigestReporter:
     // On page load, fetch latest summary and apply initial filter (defaults to New)
     document.addEventListener("DOMContentLoaded", () => {
         fetch(`${API_BASE}/api/summary`).then(r => r.json()).then(updateCounts).catch(() => {});
-        filterTab("new");
+        applyCombinedFilters();
     });
 </script>
 </head>
@@ -674,7 +1087,7 @@ class DigestReporter:
         <div class="header-top">
             <div class="header-info">
                 <h1>🎯 Curated Engineering Radar</h1>
-                <p>__DATE_STR__ • __TOTAL_JOBS__ Curated Opportunities • Sahaj Deep Singh (1-2 yrs)</p>
+                <p>__DATE_STR__ • __TOTAL_JOBS__ Curated Opportunities </p>
             </div>
             <div class="action-group">
                 <button class="btn btn-gold" onclick="openTabs(5)">🚀 Open Top 5 Tabs</button>
@@ -690,10 +1103,53 @@ class DigestReporter:
             <button class="tab-btn" data-tab="archived" onclick="filterTab('archived')">📁 Archived</button>
             <button class="tab-btn" data-tab="all" onclick="filterTab('all')">🌐 All Opportunities <span class="tab-count" id="count-all">__TOTAL_JOBS__</span></button>
         </div>
+        <div class="filter-company-row">
+            <div class="company-select-wrap">
+                <select id="company-select" class="company-select" onchange="selectCompany(this.value)">
+                    <option value="all">🏢 All Companies (__TOTAL_JOBS__)</option>
+                    __COMPANY_OPTIONS__
+                </select>
+            </div>
+            <div class="company-pills-container">
+                <button type="button" class="company-pill active" data-company="all" onclick="selectCompany('all')">All <span class="pill-count">__TOTAL_JOBS__</span></button>
+                __COMPANY_PILLS__
+            </div>
+            <div class="search-box-wrap">
+                <span class="search-icon">🔍</span>
+                <input type="text" id="quick-search" class="search-box" placeholder="Filter title or tech..." oninput="handleSearch(this.value)">
+                <button type="button" id="clear-search-btn" class="clear-search-btn" onclick="clearSearch()" style="display: none;">✕</button>
+            </div>
+            <span class="filter-results-badge">Showing <strong id="count-visible">__TOTAL_JOBS__</strong></span>
+        </div>
+        <div class="filter-exp-row">
+            <div class="exp-title-wrap">
+                <span class="exp-icon">⏳</span>
+                <span class="exp-title">Experience:</span>
+                <span id="exp-badge" class="exp-badge">≤ 2 Years (Target Fit: 1.42 yrs)</span>
+            </div>
+            <div class="exp-slider-container">
+                <input type="range" id="exp-slider" class="exp-slider" min="1" max="6" step="1" value="2" oninput="handleExpSlider(this.value)">
+                <div class="exp-slider-ticks">
+                    <span onclick="setExp(1)">1 Yr</span>
+                    <span onclick="setExp(2)">2 Yrs (Fit)</span>
+                    <span onclick="setExp(3)">3 Yrs (Mid)</span>
+                    <span onclick="setExp(4)">4 Yrs</span>
+                    <span onclick="setExp(5)">5 Yrs</span>
+                    <span onclick="setExp(6)">All</span>
+                </div>
+            </div>
+            <div class="exp-pills-wrap">
+                <button type="button" class="exp-pill" data-exp="1" onclick="setExp(1)">≤ 1 Yr</button>
+                <button type="button" class="exp-pill active" data-exp="2" onclick="setExp(2)">≤ 2 Yrs (Fit)</button>
+                <button type="button" class="exp-pill" data-exp="3" onclick="setExp(3)">≤ 3 Yrs (Mid / IBM)</button>
+                <button type="button" class="exp-pill" data-exp="5" onclick="setExp(5)">≤ 5 Yrs</button>
+                <button type="button" class="exp-pill" data-exp="6" onclick="setExp(6)">All Roles</button>
+            </div>
+        </div>
     </div>
 
     <div class="tip-box">
-        <span>💡 <strong>Interactive UI:</strong> Click the <strong>[⬜ Mark as Applied]</strong> checkbox next to any job to instantly mark it as applied in the database without touching a terminal.</span>
+        <span>💡 <strong>Interactive UI:</strong> Click any <strong>Company Pill</strong> or choose from the dropdown to filter by company. Check the <strong>[⬜ Mark as Applied]</strong> box or click <strong>🗑️ Delete</strong> to organize your pipeline.</span>
     </div>
 
     <div class="container">
@@ -711,6 +1167,8 @@ class DigestReporter:
                                .replace("__COUNT_NEW__", str(counts["new"]))\
                                .replace("__COUNT_PENDING__", str(counts["pending"]))\
                                .replace("__COUNT_APPLIED__", str(counts["applied"]))\
+                               .replace("__COMPANY_OPTIONS__", company_options_html)\
+                               .replace("__COMPANY_PILLS__", company_pills_html)\
                                .replace("__CARDS_HTML__", "".join(cards_html))
 
         with open(report_file, "w", encoding="utf-8") as f:

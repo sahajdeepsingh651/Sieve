@@ -3,7 +3,7 @@ import sys
 import argparse
 import logging
 from engine import CrawlEngine
-from db.storage import JobStorage
+from db.storage import JobStorage, AmbiguousMatch
 from notifier.reporter import DigestReporter
 from config import COMPANIES, LOGS_DIR
 
@@ -47,6 +47,7 @@ def main():
     # Command: urls
     urls_parser = subparsers.add_parser("urls", help="Output plain text URLs of top jobs for piping into Firefox")
     urls_parser.add_argument("-l", "--limit", type=int, default=10, help="Number of URLs to output (default: 10)")
+    urls_parser.add_argument("--min-score", type=float, default=50.0, help="Minimum score threshold (default: 50)")
     # Command: track
     subparsers.add_parser("track", help="View your job application pipeline (New, Pending, Applied, Archived)")
 
@@ -64,6 +65,20 @@ def main():
     archive_parser = subparsers.add_parser("archive", help="Archive/skip a job posting")
     archive_parser.add_argument("identifier", help="Job ID, URL, or company/title keyword")
 
+    # Command: delete
+    delete_parser = subparsers.add_parser("delete", help="Permanently delete job(s) from database by ID or title keyword")
+    delete_parser.add_argument("identifier", help="Job ID, URL, or title keyword to delete")
+
+    # Command: dedup
+    dedup_parser = subparsers.add_parser("dedup", help="Find and remove duplicate job postings from the database")
+    dedup_parser.add_argument("--archive", action="store_true", help="Archive duplicates instead of deleting them")
+
+    # Command: check-links
+    check_parser = subparsers.add_parser("check-links", help="Verify all job links in database and remove/archive expired or closed links")
+    check_parser.add_argument("-w", "--workers", type=int, default=20, help="Concurrent link checking workers (default: 20)")
+    check_parser.add_argument("--delete-dead", action="store_true", help="Permanently delete dead links instead of archiving them")
+    check_parser.add_argument("--limit", type=int, default=None, help="Limit number of jobs to check (default: all active/top jobs)")
+
     # Command: applied
     applied_parser = subparsers.add_parser("applied", help="List all submitted job applications")
     applied_parser.add_argument("-l", "--limit", type=int, default=50, help="Number of records to show (default: 50)")
@@ -74,11 +89,36 @@ def main():
     # Command: companies
     subparsers.add_parser("companies", help="List all 30 monitored tech companies and crawler types")
 
+    # Command: rescore
+    subparsers.add_parser("rescore", help="Re-run the matcher over every stored job (keeps statuses and notes)")
+
+    # Command: notify
+    subparsers.add_parser("notify", help="Desktop notification with new matches from the latest crawl")
+
+    # Command: serve
+    subparsers.add_parser("serve", help="Start the job board web app at http://127.0.0.1:5050")
+
     # Command: cron
+    ap_parser = subparsers.add_parser("autopilot", help="Open the top N jobs as tabs in Chrome and fill them (you review + submit)")
+    ap_parser.add_argument("--top", type=int, default=None, help="How many (default: the 'Autopilot batch' preference, 10)")
+    ap_parser.add_argument("--force", action="store_true", help="Run even if today's batch was already queued")
+
     cron_parser = subparsers.add_parser("cron", help="Generate or install cron job configuration")
     cron_parser.add_argument("--install", action="store_true", help="Install into user crontab to run daily at 08:00 AM")
 
     args = parser.parse_args()
+    try:
+        dispatch(args)
+    except AmbiguousMatch as e:
+        print(f"❌ '{e.identifier}' matches {len(e.candidates)} jobs. Nothing changed. Use an exact id:")
+        for jid, company, title in e.candidates[:15]:
+            print(f"   • {jid}   [{company}] {title}")
+        if len(e.candidates) > 15:
+            print(f"   … and {len(e.candidates) - 15} more")
+        sys.exit(2)
+
+
+def dispatch(args):
 
     if args.command == "run" or args.command is None:
         comp_filter = [c.strip() for c in args.companies.split(",")] if getattr(args, "companies", None) else None
@@ -86,7 +126,49 @@ def main():
         if hasattr(args, "min_score"):
             engine.scorer.min_threshold = args.min_score
         workers = getattr(args, "workers", 5)
-        engine.run(company_filter=comp_filter, max_workers=workers)
+        summary, _ = engine.run(company_filter=comp_filter, max_workers=workers)
+        if summary.total_jobs_scanned == 0:
+            sys.exit(1)
+
+    elif args.command == "autopilot":
+        from assist import autopilot
+        res = autopilot.morning_batch(args.top, args.force)
+        if "skipped" in res:
+            print(f"Autopilot: skipped, {res['skipped']}")
+        else:
+            print(f"Autopilot queued {len(res['queued'])} application(s) — they open as tabs in one Chrome window:")
+            for company, title, score in res["queued"]:
+                print(f"  {score:5.1f}  {company} — {title}")
+
+    elif args.command == "rescore":
+        n = CrawlEngine().rescore_all()
+        print(f"Rescored {n} jobs.")
+
+    elif args.command == "notify":
+        import sqlite3, shutil, subprocess
+        from config import DB_PATH
+        from assist.insights import new_matches_since, pipeline_stats
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute("SELECT started_at FROM crawl_runs ORDER BY started_at DESC LIMIT 1").fetchone()
+        new = new_matches_since(row[0]) if row else []
+        stats = pipeline_stats()
+        follow = len(stats["follow_ups"])
+        if not new and not follow:
+            print("Nothing new.")
+            return
+        title = f"Sieve: {len(new)} new matching job{'s' if len(new) != 1 else ''}" if new else "Sieve: follow-ups due"
+        lines = [f"{round(j['score'])}  {j['company']} — {j['title']}" for j in new[:4]]
+        if follow:
+            lines.append(f"{follow} application(s) need a follow-up")
+        lines.append("http://127.0.0.1:5050")
+        body = "\n".join(lines)
+        print(title); print(body)
+        if shutil.which("notify-send"):
+            subprocess.run(["notify-send", "--app-name=Sieve", "--icon=mail-send", title, body], check=False)
+
+    elif args.command == "serve":
+        from server import run_server
+        run_server()
 
     elif args.command == "digest":
         storage = JobStorage()
@@ -239,6 +321,50 @@ def main():
             for j in matches:
                 print(f"📁 Archived: [{j.company}] {j.title}")
 
+    elif args.command == "delete":
+        storage = JobStorage()
+        deleted = storage.delete_job(args.identifier)
+        if not deleted:
+            print(f"❌ No jobs found matching '{args.identifier}'")
+        else:
+            print(f"🗑️ Successfully deleted {len(deleted)} job(s) from database:")
+            for jid in deleted[:10]:
+                print(f"   • {jid}")
+
+    elif args.command == "dedup":
+        storage = JobStorage()
+        delete_mode = not getattr(args, "archive", False)
+        print("🧹 Scanning database for duplicate job postings...")
+        results = storage.deduplicate_database(delete=delete_mode)
+        action_word = "Deleted" if delete_mode else "Archived"
+        print(f"✨ Deduplication Complete:")
+        print(f"   • Duplicate Roles {action_word}: {results['total_duplicates']}")
+        for dup_id, primary_id, comp, title in results['duplicates'][:15]:
+            print(f"   • [{comp}] {title[:45]} (Removed {dup_id} -> Kept {primary_id})")
+
+    elif args.command == "check-links":
+        from analyzer.link_checker import LinkChecker
+        storage = JobStorage()
+        checker = LinkChecker(storage=storage)
+        
+        # Get active jobs to check
+        if args.limit:
+            jobs_to_check = storage.get_top_jobs(limit=args.limit, min_score=0.0)
+        else:
+            jobs_to_check = storage.get_top_jobs(limit=5000, min_score=0.0)
+            
+        print(f"🔍 Validating {len(jobs_to_check)} job links with {args.workers} concurrent workers...")
+        results = checker.check_and_clean_jobs(jobs_to_check, max_workers=args.workers, delete_dead=args.delete_dead)
+        print(f"\n📊 Link Validation Results:")
+        print(f"   • Total Checked : {results['total_checked']}")
+        print(f"   • Active Links  : {results['alive']}")
+        print(f"   • Dead / Closed : {results['dead']}")
+        if results['dead_jobs']:
+            action = "Deleted" if args.delete_dead else "Archived"
+            print(f"\n❌ {action} Dead Jobs ({len(results['dead_jobs'])}):")
+            for j, reason in results['dead_jobs'][:15]:
+                print(f"   • [{j.company}] {j.title[:40]} | Reason: {reason}")
+
     elif args.command == "applied":
         from rich.console import Console
         from rich.table import Table
@@ -269,7 +395,7 @@ def main():
         prof = parser.get_candidate_profile()
         
         console.print(Panel(
-            f"[bold cyan]Candidate:[/bold cyan] {prof.get('name', 'Sahaj Deep Singh')}\n"
+            f"[bold cyan]Candidate:[/bold cyan] {prof.get('name', 'Candidate')}\n"
             f"[bold cyan]Experience Level:[/bold cyan] {prof.get('experience_level', '1 year 5 months')}\n"
             f"[bold cyan]Resume Path:[/bold cyan] {parser.resume_path}\n"
             f"[bold cyan]File Status:[/bold cyan] {'[green]Loaded & Active[/green]' if os.path.exists(parser.resume_path) else '[red]File Not Found[/red]'}\n"

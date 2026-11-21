@@ -15,8 +15,7 @@ class LeverCrawler(BaseCrawler):
         try:
             resp = self.session.get(url, timeout=self.timeout)
             if resp.status_code != 200:
-                logger.warning(f"[{self.config.name}] Lever returned HTTP {resp.status_code}")
-                return jobs
+                raise RuntimeError(f"[{self.config.name}] Lever returned HTTP {resp.status_code}")
             
             postings = resp.json()
             if not isinstance(postings, list):
@@ -58,5 +57,6 @@ class LeverCrawler(BaseCrawler):
             logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} jobs from Lever.")
         except Exception as e:
             logger.error(f"[{self.config.name}] Error crawling Lever: {e}")
+            raise
             
         return jobs
