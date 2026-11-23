@@ -37,7 +37,10 @@ done
 
 # Run crawl across all companies (exits non-zero if nothing was scanned)
 phase "Crawling all sources"
-"$PYTHON_BIN" main.py run
+# Exit 75 = another crawl (e.g. started from the board) holds the lock: not an error, just skip this one.
+rc=0
+"$PYTHON_BIN" main.py run || rc=$?
+if [ "$rc" -eq 75 ]; then echo "Another crawl is already running; skipping this one."; elif [ "$rc" -ne 0 ]; then exit "$rc"; fi
 
 # Desktop ping with today's new matches and due follow-ups
 phase "Ranking new matches"

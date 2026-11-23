@@ -1,5 +1,6 @@
 """Where an application form lives for a posting, and how well Autopilot / the autofill handle that site."""
 import re
+from urllib.parse import urlparse
 
 from config import COMPANIES
 
@@ -21,11 +22,21 @@ def apply_url(company: str, url: str) -> str:
     return u
 
 
+def _host_is(host: str, *names: str) -> bool:
+    return any(host == n or host.endswith("." + n) for n in names)
+
+
 def support_level(url: str) -> str:
-    """full = one-page form, no account (safe to prepare unattended); basic = sign-in site; none = unsupported."""
-    u = (url or "").lower()
-    if re.search(r"greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com", u):
+    """full = one-page form, no account (safe to prepare unattended); basic = sign-in site; none = unsupported.
+    Judged on the real hostname: https://evil.example/?x=greenhouse.io must not count."""
+    u = urlparse((url or "").lower())
+    host = u.hostname or ""
+    if u.scheme != "https":
+        return "none"
+    if _host_is(host, "greenhouse.io") or host in ("jobs.lever.co", "jobs.ashbyhq.com"):
         return "full"
-    if re.search(r"myworkdayjobs|smartrecruiters|amazon\.jobs|oraclecloud|careers\.ibm\.com|careers\.microsoft|google\.com/about/careers|wellfound\.com|ycombinator\.com|workatastartup", u):
+    if (_host_is(host, "myworkdayjobs.com", "oraclecloud.com", "wellfound.com") or host in ("jobs.smartrecruiters.com", "careers.ibm.com", "careers.microsoft.com", "apply.careers.microsoft.com", "www.workatastartup.com")
+            or host.endswith("amazon.jobs") or _host_is(host, "ycombinator.com")
+            or (host in ("www.google.com", "google.com") and u.path.startswith("/about/careers"))):
         return "basic"
     return "none"

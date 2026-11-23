@@ -163,52 +163,15 @@ COMPANIES: List[CompanyConfig] = [
 
 RESUME_PATH = os.path.expanduser(os.getenv("RESUME_PATH", "~/Downloads/resumes/latest/resume.pdf"))
 
-# Intelligence & Ranking Engine Profile Configuration
+# Score cut-offs shared by the matcher, the rescore job, the Preferences save and the digest report.
+# A job that passes every gate is TOP_TIER at >= TOP_TIER_SCORE, HIGH_MATCH at >= HIGH_MATCH_SCORE, else GOOD_MATCH.
+TOP_TIER_SCORE = 70.0
+HIGH_MATCH_SCORE = 60.0
+
+# Engine-level knobs only. What the candidate wants (years, cities, skills, roles) lives in assist/prefs.py.
 DEFAULT_TARGET_PROFILE = {
-    # Target roles matching 1.5 yrs experience: strictly non-senior
-    "target_roles": [
-        "software engineer", "software engineer 1", "software engineer i",
-        "software development engineer", "software development engineer i",
-        "sde 1", "sde i", "sde", "backend engineer", "backend developer",
-        "systems engineer", "platform engineer", "infrastructure engineer",
-        "cloud engineer", "distributed systems engineer", "ai engineer",
-        "associate software engineer", "member of technical staff",
-        "mts 1", "mts i", "mts", "junior software engineer"
-    ],
-    # Senior / Lead roles to block completely (user has 1 yr 5 mos experience)
-    "blocked_senior_titles": [
-        "senior", "sr.", "sr ", "sr-", "staff", "principal", "lead",
-        "architect", "manager", "director", "head of", "vp", "fellow",
-        "distinguished", "sde 3", "sde iii", "software engineer 3",
-        "software engineer iii", "sde 2", "sde ii", "software engineer 2",
-        "software engineer ii", "level 6", "l6", "l5", "e5", "e6",
-        "team lead", "tech lead"
-    ],
-    # Skills extracted from the resume
-    "skills": [
-        "go", "golang", "python", "grpc", "fastapi", "flask", "asyncio",
-        "redis", "postgresql", "pgvector", "mysql", "sqlite",
-        "kubernetes", "docker", "istio", "qemu", "kustomize", "gitops",
-        "linux", "distributed systems", "microservices", "langgraph",
-        "langchain", "mcp", "llm", "onnx", "bash", "rest"
-    ],
-    # Preferred tech locations (India hubs; remote only if workable from India)
-    "preferred_locations": [
-        "bengaluru", "bangalore", "pune", "mumbai", "hyderabad",
-        "nashik", "noida", "gurgaon", "delhi", "india"
-    ],
-    # Excluded locations (removed per candidate preference)
-    "excluded_locations": ["chennai"],
-    # Negative keywords (penalized or excluded)
-    "negative_keywords": [
-        "sales executive", "sales engineer", "account executive", "marketing manager",
-        "recruiter", "talent acquisition", "hr specialist", "business development",
-        "telecalling", "customer support", "inside sales", "billing", "unpaid",
-        "legal counsel", "claims executive"
-    ],
-    # Minimum score threshold for Daily Digest inclusion (0 - 100)
+    # Minimum score for the daily digest (the `run --min-score` flag overrides it).
     "min_score_threshold": 50.0,
-    "top_tier_score_threshold": 70.0,
 }
 
 # SIEVE_DB lets tests run against a copy of the database instead of the real one.

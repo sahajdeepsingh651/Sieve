@@ -3,7 +3,7 @@ import html
 import logging
 from typing import List
 from models import Job
-from crawlers.base import BaseCrawler
+from crawlers.base import BaseCrawler, to_iso_utc
 
 logger = logging.getLogger(__name__)
 
@@ -19,14 +19,13 @@ class InfosysCrawler(BaseCrawler):
     """Infosys India (career.infosys.com). The site's own unauthenticated JSON API returns every live posting,
     with the structured experience range, in a single call (~1.6k jobs, ~5 MB). career.infosys.com itself
     bot-blocks plain requests, but this gateway host does not."""
+    LEGACY_PREFIX = "infosys"
 
     def crawl(self) -> List[Job]:
-        resp = self.request("GET", API, params={"sourceId": "1,21", "searchText": "ALL"}, timeout=90,
-                            headers={"Accept": "application/json"})
-        if resp.status_code != 200:
-            raise RuntimeError(f"[{self.config.name}] Infosys API returned HTTP {resp.status_code}")
+        data = self.get_json(API, params={"sourceId": "1,21", "searchText": "ALL"}, timeout=90,
+                             headers={"Accept": "application/json"}, expect=list)
         jobs: List[Job] = []
-        for item in resp.json():
+        for item in data:
             code = item.get("referenceCode")
             title = _text(item.get("postingTitle")) or _text(item.get("roleDesignation"))
             if not code or not title:
@@ -41,14 +40,14 @@ class InfosysCrawler(BaseCrawler):
                      _text(item.get("educationalRequirement"))]
             city = (item.get("location") or "").strip().title()
             jobs.append(Job(
-                id=f"infosys_{code}",
+                id=self.make_id(code),
                 company=self.config.name,
                 title=title,
                 url=JOB_URL.format(code),
                 location=f"{city}, India" if city else "India",
                 department=_text(item.get("functionalArea")) or "Engineering",
                 description="\n".join(p for p in parts if p),
-                posted_at=item.get("createdOn"),
+                posted_at=to_iso_utc(item.get("createdOn")),
             ))
         logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} jobs from Infosys.")
         return jobs

@@ -5,6 +5,7 @@ Everything here is a decision the user owns; the resume only *suggests* (see res
 """
 import json
 import math
+import re
 import sqlite3
 from typing import Dict, List, Tuple
 
@@ -21,12 +22,12 @@ SKILL_LIBRARY: Dict[str, str] = {
     "TypeScript / Node": r"\btypescript\b|\bnode\.?js\b",
     "Scala / Kotlin": r"\bscala\b|\bkotlin\b",
     "Distributed systems": r"\bdistributed (?:systems?|computing|databases?|storage)\b",
-    "System design": r"\bsystem design\b|\bscalab(?:le|ility)\b",
+    "System design": r"\bsystems? design\b|\bscalab(?:le|ility) (?:systems?|services?|architectures?|backends?|distributed|infrastructure|applications?|platforms?)\b",
     "Microservices": r"\bmicro-?services?\b",
     "Concurrency": r"\bconcurren(?:cy|t)\b|\bhigh[- ]throughput\b|\blow[- ]latency\b",
     "gRPC": r"\bgrpc\b",
     "Protobuf": r"\bprotobuf\b|\bprotocol buffers\b",
-    "asyncio": r"\basyncio\b|\basync\b",
+    "asyncio": r"\basyncio\b|\basync(?:/await| (?:programming|python|io))\b",
     "FastAPI": r"\bfastapi\b",
     "Event-driven": r"\bevent[- ]driven\b|\bpub/?sub\b|\bnats\b|\bmessage queues?\b",
     "Kafka": r"\bkafka\b",
@@ -37,7 +38,7 @@ SKILL_LIBRARY: Dict[str, str] = {
     "Elasticsearch": r"\belastic ?search\b|\bopensearch\b",
     "Spark / big data": r"\bspark\b|\bhadoop\b|\bflink\b",
     "Kubernetes": r"\bkubernetes\b|\bk8s\b",
-    "Docker": r"\bdocker\b|\bcontainers?\b",
+    "Docker": r"\bdocker\b|\bcontainer(?:i[sz]ed|i[sz]ation)\b",
     "Istio / service mesh": r"\bistio\b|\bservice mesh\b|\benvoy\b",
     "GitOps": r"\bgitops\b|\bkustomize\b|\bargo ?cd\b|\bhelm\b",
     "Terraform / IaC": r"\bterraform\b|\binfrastructure as code\b|\bpulumi\b",
@@ -54,7 +55,7 @@ SKILL_LIBRARY: Dict[str, str] = {
     "MCP / agents": r"\bmodel context protocol\b|\bmcp\b|\bagentic\b|\blanggraph\b",
     "Vector search": r"\bpgvector\b|\bvector (?:search|database|db)\b",
     "React / frontend": r"\breact(?:\.js|js)?\b|\bnext\.?js\b|\bvue(?:\.js)?\b|\bangular\b|\bfront-?end\b|\bhtml\b",
-    "REST APIs": r"\brest(?:ful)?\b|\bapis?\b|\bgraphql\b",
+    "REST APIs": r"\brest(?:ful)?(?: ?apis?)?\b|\bgraphql\b|\b(?:web|http|public|backend) apis?\b|\bapi (?:design|development)\b",
     "ML / deep learning": r"\bmachine learning\b|\bdeep learning\b|\bpytorch\b|\btensorflow\b|\bscikit\b|\bmlops\b|\bfine-?tun\w*\b|\bembeddings?\b|\brag\b",
 }
 
@@ -63,10 +64,10 @@ SKILL_LIBRARY: Dict[str, str] = {
 ROLE_FAMILIES = {
     "fullstack": ("Full-stack engineer", r"\bfull[- ]?stack\b", "Full Stack Engineer, Software Engineer (Full Stack)"),
     "ai": ("AI / ML engineer", r"\b(ai|ml|machine learning|gen ?ai|generative ai|llm|nlp|deep learning|applied ai|agentic)\b", "AI Engineer, ML Engineer, GenAI / LLM Engineer"),
-    "backend": ("Backend engineer", r"\b(back[- ]?end|server[- ]side|api|apis|golang|go|microservices?|services?)\b", "Backend Engineer, Software Engineer (Go / Python / Java)"),
+    "backend": ("Backend engineer", r"\b(back[- ]?end|server[- ]side|apis?|golang|microservices?|services?)\b|(?-i:\bGo\b)(?![- ]to\b)", "Backend Engineer, Software Engineer (Go / Python / Java)"),
     "systems": ("Systems / distributed", r"\b(distributed|infrastructure|infra|platform|systems?|storage|database|kernel|networking|network|runtime|compute|orchestration|control plane|data plane|core)\b", "Distributed systems, storage, databases, platform software"),
     "data": ("Data engineer", r"\b(data engineer\w*|analytics engineer|etl|big data|data platform|data infrastructure)\b", "Data Engineer, pipelines"),
-    "devops": ("DevOps / SRE / cloud ops", r"\b(dev[- ]?ops|devsecops|sre|site reliability|reliability engineer|release engineer|build (?:and|&) release|cloud (?:engineer|infrastructure|ops|operations|support|security)|infrastructure engineer|platform engineer|production engineer|systems? (?:administrator|engineer)|network engineer|observability engineer|kubernetes)\b", "DevOps, SRE, cloud / platform operations, release engineering"),
+    "devops": ("DevOps / SRE / cloud ops", r"\b(dev[- ]?ops|devsecops|sre|site reliability|reliability engineer|release engineer|build (?:and|&) release|cloud (?:engineer|ops|operations|support|security)|infrastructure engineer|platform engineer|production engineer|systems? administrator|(?<!distributed )(?<!storage )(?<!database )(?<!software )systems? engineer|network engineer|observability engineer|kubernetes (?:engineer|administrator))\b", "DevOps, SRE, cloud / platform operations, release engineering"),
     "general": ("General software engineer", r".", "Software Engineer, SDE, Member of Technical Staff (no specialty in the title)"),
 }
 ROLE_ORDER = ["fullstack", "ai", "backend", "systems", "data", "devops", "general"]      # display order
@@ -94,12 +95,23 @@ CITIES: Dict[str, Tuple[str, List[str]]] = {
 # Indian cities that need no "India" in the location string to be recognised as India (detection only;
 # whether a city is *preferred* is a separate setting).
 OTHER_INDIA = ["mysuru", "mysore", "trivandrum", "thiruvananthapuram", "visakhapatnam", "bhubaneswar", "nagpur",
-               "lucknow", "surat", "vadodara", "gandhinagar", "mangalore", "hubli", "madurai", "bhopal", "patna"]
+               "lucknow", "surat", "vadodara", "gandhinagar", "mangalore", "hubli", "madurai", "bhopal", "patna",
+               "hubballi", "kolhapur", "bhagalpur", "vijayawada", "tirupati", "jabalpur", "raipur", "dehradun", "karnal",
+               "bhubaneshwar", "ranchi", "guwahati", "kanpur", "visakhapatnam", "amritsar", "ludhiana", "rajkot", "udaipur"]
+
+# Indian states / union territories: a location that names one is in India even without "India" in the string
+# ("Telangana, IND"). Matched on word boundaries. A bare ", IN" is NOT enough ("Indianapolis, IN").
+INDIA_STATES = ["andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh", "goa", "gujarat", "haryana",
+                "himachal pradesh", "jharkhand", "karnataka", "kerala", "madhya pradesh", "maharashtra", "manipur",
+                "meghalaya", "mizoram", "nagaland", "odisha", "orissa", "punjab", "rajasthan", "sikkim", "tamil nadu",
+                "telangana", "tripura", "uttar pradesh", "uttarakhand", "west bengal", "jammu", "kashmir", "ladakh",
+                "puducherry", "pondicherry", "chandigarh"]
 
 IMPORTANCE_WEIGHT = {1: 2.0, 2: 4.0, 3: 7.0}   # nice-to-have / good / key
 
 DEFAULTS = {
     "years": 1.5,
+    "staff": 8.0,                     # years of experience at which Staff / Principal / Lead / Architect titles open up
     "cities": ["bengaluru", "hyderabad", "pune", "mumbai", "ncr", "nashik"],
     "excluded_cities": ["chennai"],
     "only_preferred_cities": False,   # False: any India location passes, preferred cities just rank higher
@@ -119,25 +131,36 @@ DEFAULTS = {
 }
 
 
+_ROLE_RX = {k: re.compile(v[1], re.I) for k, v in ROLE_FAMILIES.items()}
+# A "Software Engineer" or a Distributed / Storage / Database / Kernel title that merely mentions Kubernetes or cloud
+# infrastructure is not an ops role; real ops words (below) still win.
+_SOFTWARE_QUALIFIER = re.compile(r"\b(?:software|distributed|storage|database|databases|kernel|filesystem)\b", re.I)
+_OPS_WORDS = re.compile(r"\b(?:dev[- ]?ops|devsecops|sre|site reliability|reliability engineer|release engineer|build (?:and|&) release|"
+                        r"production engineer|systems? administrator|observability engineer|network engineer|cloud (?:ops|operations|support))\b", re.I)
+
+
 def role_of(title: str, roles: Dict[str, int]) -> Tuple[str, int]:
     """(family, importance) for a job title. Precedence, not best-score, so "Platform Engineer" (devops AND systems)
     is devops, while "Backend Engineer, Cloud Platform" is backend. 'general' applies only when nothing else matched."""
-    import re
     for k in ROLE_PRECEDENCE:
-        if re.search(ROLE_FAMILIES[k][1], title, re.I):
+        if _ROLE_RX[k].search(title):
+            if k == "devops" and _SOFTWARE_QUALIFIER.search(title) and not _OPS_WORDS.search(title):
+                continue
             return k, roles.get(k, 1)
     return "general", roles.get("general", 2)
 
 
-def derive(years: float) -> Dict:
+def derive(years: float, staff: float = None) -> Dict:
     """What the experience number means for the filters. Mirrored in web/index.html (derive())."""
     years = float(years)
+    staff = float(DEFAULTS["staff"] if staff is None else staff)
     eligible = math.ceil(years)
     return {
         "eligible_max": eligible,                 # JD asks <= this -> eligible
         "stretch_max": eligible + 1,              # == this -> stretch; above -> filtered out
         "allow_level2": years >= 2.5,             # "SDE II" / "Engineer 2" / "Intermediate" titles
-        "allow_senior": years >= 5.0,             # "Senior" / "Staff" / level III+ titles
+        "allow_senior": years >= 5.0,             # "Senior" / level III+ titles
+        "allow_staff": years >= staff,            # "Staff" / "Principal" / "Lead" / "Architect" titles
         "entry_fit": years < 3,                   # entry-level titles are a fit (else they rank low)
     }
 
@@ -149,32 +172,61 @@ def _conn():
     return conn
 
 
-def get_prefs() -> Dict:
+def _snapshot() -> Tuple[Dict, int]:
+    """(preferences, version) from ONE statement, so they always belong together."""
     with _conn() as conn:
-        stored = {r["key"]: json.loads(r["value"]) for r in conn.execute("SELECT key, value FROM prefs WHERE key NOT LIKE '\\_%' ESCAPE '\\'")}
+        rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM prefs")}
+    stored = {k: json.loads(v) for k, v in rows.items() if not k.startswith("_")}
     out = json.loads(json.dumps(DEFAULTS))
     out.update({k: v for k, v in stored.items() if k in DEFAULTS})
     out["roles"] = {**DEFAULTS["roles"], **(out.get("roles") or {})}
-    return out
+    try:
+        version = int(json.loads(rows.get("_version", "0")))
+    except (TypeError, ValueError):
+        version = 0
+    return out, version
 
 
-def validate(p: Dict) -> Dict:
-    """Coerce to a safe, complete preference dict (the UI is untrusted input)."""
+def get_prefs() -> Dict:
+    return _snapshot()[0]
+
+
+def get_prefs_versioned() -> Tuple[Dict, int]:
+    return _snapshot()
+
+
+def version() -> int:
+    """Bumped (in the same transaction) by every save/reset. A scorer remembers the version it was built from, so a
+    crawl or rescore can tell afterwards that the preferences changed underneath it (see analyzer/rescore.is_stale)."""
+    return _snapshot()[1]
+
+
+def validate(p: Dict, base: Dict = None) -> Dict:
+    """Coerce to a safe, complete preference dict (the UI is untrusted input). Keys missing from `p` keep their value
+    from `base` (default: the saved preferences), so a partial update merges instead of wiping cities and skills."""
+    base = get_prefs() if base is None else base
+    p = p or {}
+
+    def pick(key):
+        v = p.get(key)
+        return base.get(key, DEFAULTS.get(key)) if v is None else v
+
     out = {}
+    for key, lo, hi in (("years", 0.0, 15.0), ("staff", 5.0, 20.0)):
+        try:
+            out[key] = max(lo, min(hi, round(float(pick(key)), 1)))
+        except (TypeError, ValueError):
+            out[key] = base.get(key, DEFAULTS[key])
+    out["cities"] = [c for c in pick("cities") if c in CITIES]
+    out["excluded_cities"] = [c for c in pick("excluded_cities") if c in CITIES and c not in out["cities"]]
+    out["only_preferred_cities"] = bool(pick("only_preferred_cities"))
     try:
-        out["years"] = max(0.0, min(15.0, round(float(p.get("years", DEFAULTS["years"])), 1)))
+        out["autopilot_batch"] = max(0, min(25, int(pick("autopilot_batch"))))
     except (TypeError, ValueError):
-        out["years"] = DEFAULTS["years"]
-    out["cities"] = [c for c in p.get("cities", []) if c in CITIES]
-    out["excluded_cities"] = [c for c in p.get("excluded_cities", []) if c in CITIES and c not in out["cities"]]
-    out["only_preferred_cities"] = bool(p.get("only_preferred_cities"))
-    try:
-        out["autopilot_batch"] = max(0, min(25, int(p.get("autopilot_batch", DEFAULTS["autopilot_batch"]))))
-    except (TypeError, ValueError):
-        out["autopilot_batch"] = DEFAULTS["autopilot_batch"]
-    out["remote_global"] = bool(p.get("remote_global", True))
+        out["autopilot_batch"] = base.get("autopilot_batch", DEFAULTS["autopilot_batch"])
+    out["remote_global"] = bool(pick("remote_global"))
     skills = {}
-    for label, imp in (p.get("skills") or {}).items():
+    for label, imp in (pick("skills") or {}).items():
         label = str(label).strip()[:40]
         try:
             imp = int(imp)
@@ -184,7 +236,7 @@ def validate(p: Dict) -> Dict:
             skills[label] = imp
     out["skills"] = skills
     roles = {}
-    given = p.get("roles") or {}
+    given = {**(base.get("roles") or {}), **(p.get("roles") or {})}
     for k in ROLE_FAMILIES:
         try:
             v = int(given.get(k, DEFAULTS["roles"][k]))
@@ -193,9 +245,14 @@ def validate(p: Dict) -> Dict:
         roles[k] = v if v in (0, 1, 2, 3) else DEFAULTS["roles"][k]
     out["roles"] = roles
     for key in ("avoid_title", "boost_title"):
-        words = [str(w).strip().lower()[:30] for w in (p.get(key) or []) if str(w).strip()]
+        words = [str(w).strip().lower()[:30] for w in (pick(key) or []) if str(w).strip()]
         out[key] = list(dict.fromkeys(words))[:30]
     return out
+
+
+def _bump_version(conn):
+    conn.execute("INSERT INTO prefs (key, value) VALUES ('_version', '1') "
+                 "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
 
 
 def save_prefs(p: Dict) -> Dict:
@@ -204,6 +261,7 @@ def save_prefs(p: Dict) -> Dict:
         for k, v in clean.items():
             conn.execute("INSERT INTO prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                          (k, json.dumps(v)))
+        _bump_version(conn)          # same transaction as the values
         conn.commit()
     return get_prefs()
 
@@ -211,6 +269,7 @@ def save_prefs(p: Dict) -> Dict:
 def reset_prefs() -> Dict:
     with _conn() as conn:
         conn.execute("DELETE FROM prefs WHERE key NOT LIKE '\\_%' ESCAPE '\\'")
+        _bump_version(conn)
         conn.commit()
     return get_prefs()
 

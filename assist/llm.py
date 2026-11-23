@@ -19,7 +19,9 @@ import shutil
 import sqlite3
 import logging
 import tempfile
+import hashlib
 import threading
+from contextlib import contextmanager
 import subprocess
 from datetime import datetime, timedelta
 from typing import Optional
@@ -129,7 +131,20 @@ def _conn():
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE IF NOT EXISTS company_context (company TEXT PRIMARY KEY, text TEXT, source TEXT, fetched_at TEXT)")
+    # One draft per (job, question): the background fill and the visible review fill must show the same text,
+    # and reopening a form must not cost another 15 s Claude call per question.
+    conn.execute("CREATE TABLE IF NOT EXISTS draft_cache (job_id TEXT, qnorm TEXT, text TEXT, created_at TEXT, PRIMARY KEY (job_id, qnorm))")
     return conn
+
+
+@contextmanager
+def _locked(lock, timeout: float):
+    got = lock.acquire(timeout=timeout)
+    try:
+        yield got
+    finally:
+        if got:
+            lock.release()
 
 
 _locks: dict = {}
@@ -151,7 +166,9 @@ def company_context(job: Optional[dict]) -> str:
         row = conn.execute("SELECT * FROM company_context WHERE company = ?", (company,)).fetchone()
     if row and datetime.now() - datetime.fromisoformat(row["fetched_at"]) < CONTEXT_TTL:
         return row["text"]
-    with _locks.setdefault(company, threading.Lock()):
+    with _locked(_locks.setdefault(company, threading.Lock()), 45) as got:
+        if not got:                # another thread is still reading the site: draft without the brief rather than stall the form
+            return row["text"] if row else ""
         with _conn() as conn:      # another thread may have fetched it while we waited
             row = conn.execute("SELECT * FROM company_context WHERE company = ?", (company,)).fetchone()
         if row and datetime.now() - datetime.fromisoformat(row["fetched_at"]) < CONTEXT_TTL:
@@ -203,6 +220,25 @@ def _job_block(job: Optional[dict]) -> str:
 
 
 def draft_answer(question: str, job: Optional[dict], max_words: int = 150) -> str:
+    q = question.lower()
+    # The key includes a fingerprint of the resume: after you update it, old drafts are not reused.
+    fp = hashlib.sha1((resume_text() or "")[:4000].encode()).hexdigest()[:8]
+    job_id, qnorm = (job or {}).get("id"), re.sub(r"[^a-z0-9]+", " ", question.lower()).strip()[:300] + "|" + fp
+    if job_id:
+        with _conn() as conn:
+            hit = conn.execute("SELECT text FROM draft_cache WHERE job_id = ? AND qnorm = ?", (job_id, qnorm)).fetchone()
+        if hit:
+            return hit["text"]
+    text = _draft_answer(question, job, max_words)
+    if job_id:
+        with _conn() as conn:
+            conn.execute("INSERT OR REPLACE INTO draft_cache (job_id, qnorm, text, created_at) VALUES (?,?,?,?)",
+                         (job_id, qnorm, text, datetime.now().isoformat(timespec="seconds")))
+            conn.commit()
+    return text
+
+
+def _draft_answer(question: str, job: Optional[dict], max_words: int = 150) -> str:
     q = question.lower()
     if any(k in q for k in ("cover letter", "letter of motivation")):
         max_words = max(max_words, 220)

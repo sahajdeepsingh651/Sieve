@@ -5,7 +5,7 @@ import time
 import logging
 from typing import List
 from models import Job
-from crawlers.base import BaseCrawler
+from crawlers.base import BaseCrawler, CrawlError, CrawlTimeout
 
 logger = logging.getLogger(__name__)
 
@@ -23,51 +23,68 @@ PAGES = ["/jobs/role/software-engineer/india", "/jobs/location/india", "/jobs/ro
 def _page_props(text: str) -> dict:
     m = re.search(r'data-page="([^"]+)"', text)
     if not m:
-        raise RuntimeError("YC page data not found (layout changed?)")
+        raise CrawlError("YC page data not found (layout changed?)")
     return json.loads(html.unescape(m.group(1)))["props"]
 
 
 class YCCrawler(BaseCrawler):
     """Y Combinator startup jobs (ycombinator.com/jobs, the Work at a Startup board).
     Company on each job is the startup; the hiring manager (often a founder) goes into the description."""
+    LEGACY_PREFIX = "yc"
 
     def crawl(self) -> List[Job]:
         postings = {}
-        for path in PAGES:
-            resp = self.request("GET", BASE + path)
-            if resp.status_code != 200:
-                logger.warning(f"[{self.config.name}] YC returned HTTP {resp.status_code} for {path}")
-                continue
-            for p in _page_props(resp.text).get("jobPostings", []):
-                postings[p["id"]] = p
+        for i, path in enumerate(PAGES):
+            if i:
+                time.sleep(0.5)      # be polite between the listing pages
+            try:
+                resp = self.request("GET", BASE + path)
+                if resp.status_code != 200:
+                    raise CrawlError(f"HTTP {resp.status_code}")
+                for p in _page_props(resp.text).get("jobPostings", []):
+                    postings[p["id"]] = p
+            except CrawlTimeout:
+                raise
+            except Exception as e:
+                self.mark_incomplete(f"listing page {path} failed ({e})")
         if not postings:
-            raise RuntimeError(f"[{self.config.name}] no YC listing page could be read")
-            time.sleep(0.5)
+            raise CrawlError(f"[{self.config.name}] no YC listing page could be read")
+
+        plist = list(postings.values())
+
+        def detail(p):
+            title, loc = p.get("title", "").strip(), p.get("location") or "Unknown"
+            if not self.worth_details(title, loc):
+                return None
+            return _page_props(self.request("GET", BASE + p["url"], retries=1).text).get("job") or {}
+
+        details = self.fetch_details(plist, detail, workers=1, delay=0.3)
 
         jobs = []
-        for p in postings.values():
+        for p, job in zip(plist, details):
             title, loc = p.get("title", "").strip(), p.get("location") or "Unknown"
             desc_parts = [f"Minimum experience: {p['minExperience']}" if p.get("minExperience") else "",
                           f"{p.get('companyName')} ({p.get('companyBatchName')}): {p.get('companyOneLiner') or ''}",
                           "Skills: " + ", ".join(p.get("skills") or []) if p.get("skills") else ""]
-            if self.worth_details(title, loc):
-                try:
-                    job = _page_props(self.request("GET", BASE + p["url"], retries=1).text).get("job") or {}
-                    hm = job.get("hiringManager") or {}
-                    if hm.get("first_name"):
-                        desc_parts.append(f"Hiring manager: {hm.get('first_name')} {hm.get('last_name', '')}".strip())
-                    desc_parts.append(job.get("description") or "")
-                    time.sleep(0.3)
-                except Exception as e:
-                    logger.debug(f"[YC] detail {p['id']} failed: {e}")
+            listing_text = "\n\n".join(x for x in desc_parts if x)
+            description = None
+            if job is not None:
+                hm = job.get("hiringManager") or {}
+                full = list(desc_parts)
+                if hm.get("first_name"):
+                    full.append(f"Hiring manager: {hm.get('first_name')} {hm.get('last_name', '')}".strip())
+                full.append(job.get("description") or "")
+                if job.get("description"):
+                    description = "\n\n".join(x for x in full if x)
             jobs.append(Job(
-                id=f"yc_{p['id']}",
+                id=self.make_id(p['id']),
                 company=p.get("companyName") or "YC startup",
                 title=title,
                 url=BASE + p["url"],
                 location=loc,
                 department=f"YC {p.get('companyBatchName') or ''}".strip(),
-                description="\n\n".join(x for x in desc_parts if x),
+                description=description,
+                fallback_description=listing_text,
                 posted_at=None,
                 is_remote="remote" in loc.lower(),
             ))

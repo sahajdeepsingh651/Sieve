@@ -3,10 +3,9 @@ import json
 import time
 import random
 import logging
-from datetime import datetime
 from typing import List
 from models import Job
-from crawlers.base import BaseCrawler
+from crawlers.base import BaseCrawler, CrawlError, CrawlTimeout, to_iso_utc
 
 logger = logging.getLogger(__name__)
 
@@ -18,16 +17,18 @@ MAX_PAGES = 4
 
 class WellfoundCrawler(BaseCrawler):
     """Wellfound (AngelList Talent) role/city pages. Listings with full descriptions are server-rendered
-    into __NEXT_DATA__ (Apollo cache). Company on each job is the startup."""
+    into __NEXT_DATA__ (Apollo cache). Company on each job is the startup. The MAX_PAGES depth per role/city page is
+    the intended window of this board, so it does not make the crawl 'incomplete'; failed pages do."""
+    LEGACY_PREFIX = "wellfound"
 
     def _page(self, path: str, page: int):
         time.sleep(1.0 + random.random())
         resp = self.request("GET", BASE + path, params={"page": page} if page > 1 else None)
         if resp.status_code != 200:
-            raise RuntimeError(f"HTTP {resp.status_code} for {path}")
+            raise CrawlError(f"HTTP {resp.status_code} for {path}")
         m = re.search(r'id="__NEXT_DATA__"[^>]*>(.*?)</script>', resp.text, re.S)
         if not m:
-            raise RuntimeError(f"no __NEXT_DATA__ on {path} (bot challenge?)")
+            raise CrawlError(f"no __NEXT_DATA__ on {path} (bot challenge?)")
         return json.loads(m.group(1))["props"]["pageProps"]["apolloState"]["data"]
 
     def crawl(self) -> List[Job]:
@@ -37,6 +38,8 @@ class WellfoundCrawler(BaseCrawler):
             for page in range(1, MAX_PAGES + 1):
                 try:
                     data = self._page(path, page)
+                except CrawlTimeout:
+                    raise
                 except Exception as e:
                     failures += 1
                     logger.debug(f"[Wellfound] {path} p{page}: {e}")
@@ -52,8 +55,10 @@ class WellfoundCrawler(BaseCrawler):
                             owner[ref.get("__ref", "").split(":")[-1]] = v
                 if found == 0:
                     break
-        if not listings and failures:
-            raise RuntimeError(f"[{self.config.name}] every page failed ({failures}); likely a bot challenge")
+        if failures:
+            self.mark_incomplete(f"{failures} listing page(s) failed")
+        if not listings:
+            raise CrawlError(f"[{self.config.name}] no listings on any page ({failures} failed); likely a bot challenge")
 
         jobs = []
         for jid, v in listings.items():
@@ -77,14 +82,14 @@ class WellfoundCrawler(BaseCrawler):
             ] if x)
             ts = v.get("liveStartAt")
             jobs.append(Job(
-                id=f"wellfound_{jid}",
+                id=self.make_id(jid),
                 company=st.get("name") or "Wellfound startup",
                 title=(v.get("title") or "").strip(),
                 url=f"{BASE}/jobs/{jid}-{v.get('slug') or 'job'}",
                 location=location,
                 department="Startup (Wellfound)",
                 description=desc,
-                posted_at=datetime.fromtimestamp(int(ts)).isoformat() if ts else None,
+                posted_at=to_iso_utc(int(ts)) if ts else None,
                 is_remote=remote,
             ))
         logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} startup jobs from Wellfound ({failures} pages failed).")

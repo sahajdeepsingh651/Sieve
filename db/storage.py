@@ -8,6 +8,15 @@ from config import DB_PATH
 
 logger = logging.getLogger(__name__)
 
+# One shared liveness predicate. A job is LIVE when it has been seen, its source (the configured company/board
+# whose crawl produced it, jobs.source) is still enabled, and the source's latest *complete* successful crawl saw
+# it (last_seen_at >= last_success_at). Self-contained correlated subquery: it only needs the alias `j` for the
+# jobs table, so it works inside any query (with or without a company_crawls join) and as a column
+# (`({LIVE_SQL}) AS live`). Timestamps are naive datetime.now().isoformat() strings, compared as strings.
+LIVE_SQL = """(j.last_seen_at IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM company_crawls cc WHERE cc.company = COALESCE(j.source, j.company)
+      AND (cc.enabled = 0 OR (cc.last_success_at IS NOT NULL AND j.last_seen_at < cc.last_success_at))))"""
+
 VALID_STATUSES = ("new", "pending", "applied", "interviewing", "offer", "archived")
 
 
@@ -24,8 +33,14 @@ class JobStorage:
         self._init_db()
 
     def _get_connection(self):
-        conn = sqlite3.connect(self.db_path, timeout=60)
+        conn = sqlite3.connect(self.db_path, timeout=30)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 30000")
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")   # persistent; readers (the board) no longer block the crawl
+            conn.execute("PRAGMA synchronous = NORMAL")
+        except sqlite3.OperationalError:
+            pass  # another connection holds the DB; WAL gets enabled on a later connection
         return conn
 
     def _init_db(self):
@@ -77,6 +92,9 @@ class JobStorage:
                 cursor.execute("ALTER TABLE jobs ADD COLUMN last_seen_at TEXT")
             if "status_changed_at" not in cols:
                 cursor.execute("ALTER TABLE jobs ADD COLUMN status_changed_at TEXT")
+            if "source" not in cols:
+                cursor.execute("ALTER TABLE jobs ADD COLUMN source TEXT")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs (source)")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS company_crawls (
                     company TEXT PRIMARY KEY,
@@ -86,6 +104,14 @@ class JobStorage:
                     last_error TEXT
                 )
             """)
+            cursor.execute("PRAGMA table_info(company_crawls)")
+            ccols = [col["name"] for col in cursor.fetchall()]
+            if "enabled" not in ccols:
+                cursor.execute("ALTER TABLE company_crawls ADD COLUMN enabled INTEGER DEFAULT 1")
+            if "last_note" not in ccols:
+                cursor.execute("ALTER TABLE company_crawls ADD COLUMN last_note TEXT")
+            self._backfill_source(cursor)
+            self._normalise_old_posted_at(cursor)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS crawl_runs (
                     run_id TEXT PRIMARY KEY,
@@ -102,57 +128,158 @@ class JobStorage:
             """)
             conn.commit()
 
+    @staticmethod
+    def _backfill_source(cursor):
+        """jobs.source = the configured name of the crawl that produced the row. YC / Wellfound rows are stored under
+        the startup's own name, so they are identified by id prefix (only those crawlers emit yc_/wellfound_ ids),
+        including the startups that share a name with a configured company. Everything else: source = company."""
+        if not cursor.execute("SELECT 1 FROM jobs WHERE source IS NULL LIMIT 1").fetchone():
+            return
+        board = {"yc": "YC Startups", "wellfound": "Wellfound"}
+        try:
+            from config import COMPANIES
+            for c in COMPANIES:
+                if c.crawler_type in board:
+                    board[c.crawler_type] = c.name
+        except Exception:
+            pass
+        cursor.execute("UPDATE jobs SET source = ? WHERE source IS NULL AND id GLOB 'yc_*'", (board["yc"],))
+        cursor.execute("UPDATE jobs SET source = ? WHERE source IS NULL AND id GLOB 'wellfound_*'", (board["wellfound"],))
+        cursor.execute("UPDATE jobs SET source = company WHERE source IS NULL")
+
+    @staticmethod
+    def _normalise_old_posted_at(cursor):
+        """Old crawls stored display text ('Posted 30+ Days Ago', 'October 16, 2026') in posted_at. Absolute dates
+        become ISO UTC; relative text (unknowable now) becomes NULL."""
+        glob = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*"
+        rows = cursor.execute(
+            "SELECT DISTINCT posted_at FROM jobs WHERE posted_at IS NOT NULL AND posted_at NOT GLOB ?", (glob,)).fetchall()
+        if not rows:
+            return
+        from crawlers.base import to_iso_utc
+        for (val,) in [tuple(r) for r in rows]:
+            cursor.execute("UPDATE jobs SET posted_at = ? WHERE posted_at = ?", (to_iso_utc(val), val))
+
     def save_jobs(self, jobs: List[Job], seen_at: Optional[str] = None) -> Tuple[int, int]:
         """Saves jobs to SQLite, distinguishing between brand new jobs and existing ones.
         seen_at marks the jobs as present in a live crawl; rescoring passes None."""
-        new_count = 0
-        updated_count = 0
-        
         with self._get_connection() as conn:
-            cursor = conn.cursor()
-            for job in jobs:
-                cursor.execute("SELECT id, status FROM jobs WHERE id = ?", (job.id,))
-                row = cursor.fetchone()
-                
-                breakdown_json = json.dumps(job.score_breakdown)
-                reasons_json = json.dumps(job.summary_reasons)
-                techs_json = json.dumps(job.key_technologies)
-                
-                min_exp = getattr(job, "min_experience", 2.0)
-                if not row:
-                    new_count += 1
-                    job.is_new = True
-                    cursor.execute("""
-                        INSERT INTO jobs (
-                            id, company, title, url, location, department, description,
-                            posted_at, discovered_at, score, tier, score_breakdown,
-                            summary_reasons, key_technologies, seniority, min_experience, is_remote, status,
-                            last_seen_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        job.id, job.company, job.title, job.url, job.location, job.department,
-                        job.description, job.posted_at, job.discovered_at, job.score, job.tier,
-                        breakdown_json, reasons_json, techs_json, job.seniority, min_exp,
-                        1 if job.is_remote else 0, "new", seen_at
-                    ))
-                else:
-                    updated_count += 1
-                    job.is_new = False
-                    cursor.execute("""
-                        UPDATE jobs SET
-                            title = ?, url = ?, location = ?, department = ?, description = ?,
-                            posted_at = ?, score = ?, tier = ?, score_breakdown = ?,
-                            summary_reasons = ?, key_technologies = ?, seniority = ?, min_experience = ?, is_remote = ?,
-                            last_seen_at = COALESCE(?, last_seen_at)
-                        WHERE id = ?
-                    """, (
-                        job.title, job.url, job.location, job.department, job.description,
-                        job.posted_at, job.score, job.tier, breakdown_json,
-                        reasons_json, techs_json, job.seniority, min_exp, 1 if job.is_remote else 0, seen_at, job.id
-                    ))
+            result = self._upsert_jobs(conn, jobs, seen_at)
             conn.commit()
-            
-        return new_count, updated_count
+        return result
+
+    def save_company_crawl(self, source: str, jobs: List[Job], at: str, complete: bool = True,
+                           note: Optional[str] = None, touch_ids: Optional[List[str]] = None) -> Tuple[int, int]:
+        """One transaction per company: upsert its jobs (last_seen_at = `at`), then record the crawl. A company
+        therefore never looks empty while its crawl is in flight, and a dead run leaves old state intact.
+        complete=False (capped / partial listing) saves what was seen but does NOT advance last_success_at, so
+        unseen jobs are not closed. touch_ids: already-stored jobs that were seen but could not be re-scored."""
+        with self._get_connection() as conn:
+            result = self._upsert_jobs(conn, jobs, at)
+            if touch_ids:
+                self._touch_seen(conn, touch_ids, at)
+            self._record_crawl(conn, source, len(jobs), None, at, complete, note)
+            conn.commit()
+        return result
+
+    @staticmethod
+    def _chunks(seq, n=400):
+        for i in range(0, len(seq), n):
+            yield seq[i:i + n]
+
+    def get_descriptions(self, ids: List[str]) -> Dict[str, str]:
+        """Stored non-empty descriptions for the given job ids."""
+        out: Dict[str, str] = {}
+        with self._get_connection() as conn:
+            for chunk in self._chunks(list(ids)):
+                q = f"SELECT id, description FROM jobs WHERE id IN ({','.join('?' * len(chunk))}) AND description IS NOT NULL AND description != ''"
+                out.update({r["id"]: r["description"] for r in conn.execute(q, chunk)})
+        return out
+
+    @staticmethod
+    def _touch_seen(conn, ids, seen_at):
+        conn.executemany("""UPDATE jobs SET last_seen_at = MAX(COALESCE(last_seen_at, ''), ?) WHERE id = ?""",
+                         [(seen_at, i) for i in ids])
+
+    def _upsert_jobs(self, conn, jobs: List[Job], seen_at: Optional[str]) -> Tuple[int, int]:
+        by_id: Dict[str, Job] = {}
+        for j in jobs:
+            by_id[j.id] = j          # a crawl can list the same id twice (IBM); last wins
+        jobs = list(by_id.values())
+        existing = set()
+        for chunk in self._chunks([j.id for j in jobs]):
+            existing.update(r["id"] for r in conn.execute(
+                f"SELECT id FROM jobs WHERE id IN ({','.join('?' * len(chunk))})", chunk))
+
+        inserts, updates = [], []
+        for job in jobs:
+            blob = (json.dumps(job.score_breakdown), json.dumps(job.summary_reasons), json.dumps(job.key_technologies))
+            min_exp = getattr(job, "min_experience", None)
+            if job.id in existing:
+                job.is_new = False
+                updates.append((job.title, job.url, job.location, job.department, job.description,
+                                job.posted_at, job.score, job.tier, blob[0], blob[1], blob[2], job.seniority,
+                                min_exp, 1 if job.is_remote else 0, seen_at, job.source, job.id))
+            else:
+                job.is_new = True
+                inserts.append((job.id, job.company, job.title, job.url, job.location, job.department,
+                                job.description, job.posted_at, job.discovered_at, job.score, job.tier,
+                                blob[0], blob[1], blob[2], job.seniority, min_exp,
+                                1 if job.is_remote else 0, "new", seen_at, job.source or job.company))
+        if inserts:
+            conn.executemany("""
+                INSERT INTO jobs (
+                    id, company, title, url, location, department, description,
+                    posted_at, discovered_at, score, tier, score_breakdown,
+                    summary_reasons, key_technologies, seniority, min_experience, is_remote, status,
+                    last_seen_at, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, inserts)
+        if updates:
+            # description / posted_at: a missing value never erases a stored one. last_seen_at only moves forward
+            # (scalar MAX() is NULL if either side is NULL, hence the COALESCEs).
+            conn.executemany("""
+                UPDATE jobs SET
+                    title = ?, url = ?, location = ?, department = ?,
+                    description = COALESCE(NULLIF(?, ''), description),
+                    posted_at = COALESCE(?, posted_at),
+                    score = ?, tier = ?, score_breakdown = ?, summary_reasons = ?, key_technologies = ?,
+                    seniority = ?, min_experience = ?, is_remote = ?,
+                    last_seen_at = NULLIF(MAX(COALESCE(last_seen_at, ''), COALESCE(?, '')), ''),
+                    source = COALESCE(?, source)
+                WHERE id = ?
+            """, updates)
+        return len(inserts), len(updates)
+
+    def sync_enabled_sources(self, enabled_names) -> int:
+        """Flag every source as enabled/disabled to match config, so jobs of removed or disabled companies stop
+        counting as live (LIVE_SQL checks company_crawls.enabled). Call at the end of a crawl. Sources that have
+        jobs but no company_crawls row (removed from config) get a disabled row."""
+        enabled = set(enabled_names)
+        with self._get_connection() as conn:
+            conn.execute("""INSERT OR IGNORE INTO company_crawls (company, enabled)
+                            SELECT DISTINCT COALESCE(source, company), 1 FROM jobs""")
+            rows = conn.execute("SELECT company, COALESCE(enabled, 1) AS e FROM company_crawls").fetchall()
+            changes = [(1 if r["company"] in enabled else 0, r["company"]) for r in rows
+                       if (r["company"] in enabled) != bool(r["e"])]
+            conn.executemany("UPDATE company_crawls SET enabled = ? WHERE company = ?", changes)
+            conn.commit()
+        return len(changes)
+
+    def archive_if_new(self, job_id: str, notes: str) -> bool:
+        """Exact-id archive that only ever touches an untouched ('new') job."""
+        from datetime import datetime
+        with self._get_connection() as conn:
+            cur = conn.execute("UPDATE jobs SET status = 'archived', notes = ?, status_changed_at = ? WHERE id = ? AND status = 'new'",
+                               (notes, datetime.now().isoformat(timespec="seconds"), job_id))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def delete_if_new(self, job_id: str) -> bool:
+        with self._get_connection() as conn:
+            cur = conn.execute("DELETE FROM jobs WHERE id = ? AND status = 'new'", (job_id,))
+            conn.commit()
+            return cur.rowcount > 0
 
     @staticmethod
     def clean_job_url(url: str) -> str:
@@ -172,20 +299,18 @@ class JobStorage:
 
     def get_top_jobs(self, limit: int = 50, min_score: float = 55.0, only_new: bool = False, exclude_applied: bool = True, deduplicate: bool = True) -> List[Job]:
         # Only live postings that passed the matcher (not rejected, not stretch).
-        query = """
-            SELECT j.* FROM jobs j LEFT JOIN company_crawls c ON c.company = j.company
-            WHERE j.score >= ? AND j.tier NOT IN ('REJECTED', 'STRETCH')
-              AND j.last_seen_at IS NOT NULL
-              AND (c.last_success_at IS NULL OR j.last_seen_at >= c.last_success_at)
+        query = f"""
+            SELECT j.* FROM jobs j
+            WHERE j.score >= ? AND j.tier NOT IN ('REJECTED', 'STRETCH') AND {LIVE_SQL}
         """
         params = [min_score]
         if only_new:
-            query += " AND status = 'new'"
+            query += " AND j.status = 'new'"
         elif exclude_applied:
-            query += " AND status NOT IN ('applied', 'archived')"
+            query += " AND j.status NOT IN ('applied', 'archived')"
             
         fetch_limit = limit * 4 if deduplicate else limit
-        query += " ORDER BY score DESC, discovered_at DESC LIMIT ?"
+        query += " ORDER BY j.score DESC, j.discovered_at DESC LIMIT ?"
         params.append(fetch_limit)
         
         jobs = []
@@ -433,27 +558,38 @@ class JobStorage:
             cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
             return self._row_to_job(cursor.fetchone())
 
-    def record_company_crawl(self, company: str, count: Optional[int], error: Optional[str], at: str):
+    def record_company_crawl(self, company: str, count: Optional[int], error: Optional[str], at: str,
+                             complete: bool = True, note: Optional[str] = None):
         with self._get_connection() as conn:
-            conn.execute("""
-                INSERT INTO company_crawls (company, last_attempt_at, last_success_at, last_count, last_error)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(company) DO UPDATE SET
-                    last_attempt_at = excluded.last_attempt_at,
-                    last_success_at = COALESCE(excluded.last_success_at, company_crawls.last_success_at),
-                    last_count = COALESCE(excluded.last_count, company_crawls.last_count),
-                    last_error = excluded.last_error
-            """, (company, at, None if error else at, None if error else count, error))
+            self._record_crawl(conn, company, count, error, at, complete, note)
             conn.commit()
+
+    @staticmethod
+    def _record_crawl(conn, company, count, error, at, complete=True, note=None):
+        """Failure: only last_attempt_at/last_error move. Partial (complete=False): count and note recorded but
+        last_success_at is NOT advanced (so unseen jobs stay live). Both timestamps are monotonic."""
+        success_at = None if (error or not complete) else at
+        conn.execute("""
+            INSERT INTO company_crawls (company, last_attempt_at, last_success_at, last_count, last_error, last_note)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(company) DO UPDATE SET
+                last_attempt_at = NULLIF(MAX(COALESCE(company_crawls.last_attempt_at, ''), excluded.last_attempt_at), ''),
+                last_success_at = NULLIF(MAX(COALESCE(company_crawls.last_success_at, ''), COALESCE(excluded.last_success_at, '')), ''),
+                last_count = COALESCE(excluded.last_count, company_crawls.last_count),
+                last_error = excluded.last_error,
+                last_note = excluded.last_note
+        """, (company, at, success_at, None if error else count, error, None if error else note))
 
     def get_company_crawls(self) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
             rows = conn.execute("SELECT * FROM company_crawls ORDER BY company").fetchall()
             return [dict(r) for r in rows]
 
-    def iter_all_jobs(self) -> List[Job]:
+    def iter_all_jobs(self, live_only: bool = False) -> List[Job]:
+        """live_only=True skips closed postings (nobody sees them; they are re-scored when a crawl sees them again)."""
+        q = "SELECT j.* FROM jobs j" + (f" WHERE {LIVE_SQL}" if live_only else "")
         with self._get_connection() as conn:
-            return [self._row_to_job(r) for r in conn.execute("SELECT * FROM jobs").fetchall()]
+            return [self._row_to_job(r) for r in conn.execute(q).fetchall()]
 
     def _row_to_job(self, row) -> Job:
         keys = row.keys()
@@ -473,9 +609,10 @@ class JobStorage:
             summary_reasons=json.loads(row["summary_reasons"]) if row["summary_reasons"] else [],
             key_technologies=json.loads(row["key_technologies"]) if row["key_technologies"] else [],
             seniority=row["seniority"],
-            min_experience=row["min_experience"] if "min_experience" in keys and row["min_experience"] is not None else 2.0,
+            min_experience=row["min_experience"] if "min_experience" in keys else None,
             is_remote=bool(row["is_remote"]),
             status=row["status"],
+            source=row["source"] if "source" in keys else None,
             applied_at=row["applied_at"] if "applied_at" in keys else None,
             notes=row["notes"] if "notes" in keys else None
         )

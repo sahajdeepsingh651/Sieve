@@ -22,7 +22,8 @@ def _conn():
     return conn
 
 
-LIVE = """j.last_seen_at IS NOT NULL AND (c.last_success_at IS NULL OR j.last_seen_at >= c.last_success_at)"""
+# One shared definition (db/storage.py); the autopilot imports `LIVE` from here. Self-contained: needs only alias `j`.
+from db.storage import LIVE_SQL as LIVE
 
 
 _radar_cache = {}
@@ -42,7 +43,7 @@ def skill_radar() -> Dict:
 def _compute_radar() -> Dict:
     with _conn() as conn:
         rows = conn.execute(f"""
-            SELECT j.title, j.description FROM jobs j LEFT JOIN company_crawls c ON c.company = j.company
+            SELECT j.title, j.description FROM jobs j
             WHERE j.tier NOT IN ('REJECTED') AND {LIVE}
         """).fetchall()
     texts = [f"{r['title']}\n{clean_text(r['description'])}" for r in rows]
@@ -93,7 +94,7 @@ def insights() -> Dict:
 def new_matches_since(iso_ts: str) -> List[Dict]:
     with _conn() as conn:
         return [dict(r) for r in conn.execute(f"""
-            SELECT j.id, j.company, j.title, j.score FROM jobs j LEFT JOIN company_crawls c ON c.company = j.company
+            SELECT j.id, j.company, j.title, j.score FROM jobs j
             WHERE j.tier NOT IN ('REJECTED', 'STRETCH') AND j.status = 'new' AND j.discovered_at >= ? AND {LIVE}
             ORDER BY j.score DESC
         """, (iso_ts,)).fetchall()]

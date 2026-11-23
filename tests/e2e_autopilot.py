@@ -27,7 +27,7 @@ PORT, FIX_PORT, CDP = 5059, 5071, 9333
 API = f"http://127.0.0.1:{PORT}"
 H = {"X-Sieve": "1"}
 tmp = tempfile.mkdtemp(prefix="sieve-e2e-")
-env = {**os.environ, "SIEVE_DB": os.path.join(tmp, "jobs.db"), "SIEVE_PORT": str(PORT),
+env = {**os.environ, "SIEVE_FORCE_HEADLESS": "1", "SIEVE_DB": os.path.join(tmp, "jobs.db"), "SIEVE_PORT": str(PORT),
        "SIEVE_CHROME_PROFILE": os.path.join(tmp, "chrome"), "SIEVE_DATA_DIR": os.path.join(tmp, "data"), "SIEVE_CDP_PORT": str(CDP), "SIEVE_NO_SYSTEMD_RUN": "1"}
 fails = []
 
@@ -126,26 +126,49 @@ def main():
         st, _ = requests.get(API + f"/api/autopilot/shot?run={rid}&page=1"), 0
         check("screenshot served", st.status_code == 200 and st.headers["Content-Type"] == "image/png")
 
+        # reviewing reopens it in a window (in tests: a second Chrome that we can drive over CDP like a human)
+        code, body = api("/api/autopilot/focus", {"run": rid})
+        check("review opens the filled form in a window", code == 200 and body.get("mode") == "opened", body)
+        vid = body["run"]["id"]
+        rv = wait_status(vid, ("ready", "needs_input"))
+        check("visible run is ready", rv["status"] == "ready", (rv["status"], rv["message"]))
         pw, page = trusted_page()
+        check("page scripts cannot reach the local-API bridge",
+              not page.evaluate("typeof window.GM_xmlhttpRequest !== 'undefined' || Object.keys(window).some((k) => k.startsWith('__sg_'))"))
         check("autopilot did not submit", page.evaluate("window.realSubmits") == 0)
         page.evaluate("document.getElementById('consent').checked = true")      # the human ticks consent
         page.evaluate("document.getElementById('submit').click()")               # synthetic click: must be blocked
         page.evaluate("document.getElementById('app').requestSubmit()")          # synthetic submit: must be blocked
+        page.evaluate("HTMLFormElement.prototype.submit.call(document.getElementById('app'))")   # form.submit() (fires no event): must be blocked
         time.sleep(0.5)
-        check("synthetic submit click/requestSubmit blocked by guard", page.evaluate("window.realSubmits") == 0)
+        check("synthetic click / requestSubmit / form.submit() blocked by guard", page.evaluate("window.realSubmits") == 0)
         page.click("#submit")                                                    # trusted click = the human
         time.sleep(0.5)
         check("human click goes through", page.evaluate("window.realSubmits") == 1)
         pw.stop()
-        r = wait_status(rid, ("submitted",), 30)
+        r = wait_status(vid, ("submitted",), 30)
         check("submission detected", r["status"] == "submitted", r["message"])
-        for _ in range(30):                                                      # runner exits ~8s after submit
-            if not any(x["status"] in ("opening", "ready") for x in runs()):
-                break
-            time.sleep(1)
 
         learned = api("/api/answers")[1]["answers"]
         check("answers saved for next time", any("favourite database" in a["question"].lower() and a["answer"] == "PostgreSQL" for a in learned), learned)
+
+        # ---- a submit the site rejects (consent unticked) must not be recorded as submitted
+        code, body = api("/api/autopilot/start", {"url": url + "?strict=1", "headless": True})
+        sid = body["run"]["id"]
+        wait_status(sid, ("ready", "needs_input"))
+        code, body = api("/api/autopilot/focus", {"run": sid})
+        vid2 = body["run"]["id"]
+        wait_status(vid2, ("ready", "needs_input"))
+        pw, page = trusted_page()
+        page.click("#submit")
+        time.sleep(7)
+        st = next(x for x in runs() if x["id"] == vid2)["status"]
+        check("a submit the site rejects is not recorded as submitted", st == "ready", st)
+        page.check("#consent")
+        page.click("#submit")
+        pw.stop()
+        r = wait_status(vid2, ("submitted",), 30)
+        check("an accepted submit is recorded", r["status"] == "submitted", r["message"])
 
         # ---- run 2: nothing to ask any more
         code, body = api("/api/autopilot/start", {"url": url, "headless": True})
@@ -186,17 +209,21 @@ def main():
                 break
             time.sleep(2)
         check("answering once resolves the same questions on the other tabs", all(r["status"] == "ready" for r in rs.values()), {i: r["status"] for i, r in rs.items()})
-        pw, page = trusted_page()
-        urls = [pg.url for pg in page.context.pages]
-        check("one Chrome holds all three tabs", all(any(f"tab={k}" in u for u in urls) for k in (1, 2, 3)), urls)
-        pw.stop()
+        check("one runner (one Chrome) served all three", len({r["pid"] for r in rs.values()}) == 1, {i: r["pid"] for i, r in rs.items()})
         code, body = api("/api/autopilot/focus", {"run": ids[0]})
-        check("focus request accepted for a live tab", code == 200, body)
+        check("review reopens a background fill in a window", code == 200 and body.get("mode") == "opened" and body["run"]["headless"] == 0 and body["run"]["parent_id"] == ids[0], body)
+        new = body["run"]["id"]
+        r2 = wait_status(new, ("ready", "needs_input"))
+        check("review run fills again from saved answers and is ready", r2["status"] == "ready", (r2["status"], r2["message"]))
+        check("background run was closed", next(x for x in runs() if x["id"] == ids[0])["status"] == "cancelled")
+        code, body = api("/api/autopilot/focus", {"run": new})
+        check("pressing review again just brings the window forward", code == 200 and body.get("mode") == "focus", body)
         for _ in range(30):
-            if not next(x for x in runs() if x["id"] == ids[0]).get("focus"):
+            if not next(x for x in runs() if x["id"] == new).get("focus"):
                 break
             time.sleep(0.5)
-        check("runner picked the focus request up", not next(x for x in runs() if x["id"] == ids[0]).get("focus"))
+        check("window runner picked the focus request up", not next(x for x in runs() if x["id"] == new).get("focus"))
+        ids.append(new)
         for i in ids:
             api("/api/autopilot/stop", {"run": i})
         time.sleep(4)

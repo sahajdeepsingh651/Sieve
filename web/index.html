@@ -76,8 +76,10 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--line); b
 .nav a.on .n { color: var(--accent); }
 .nav a .k { font: 10.5px var(--mono); color: var(--ink-3); width: 10px; opacity: .7; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 8px; }
-.chip { font-size: 12px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; color: var(--ink-2); user-select: none; }
-.chip:hover { border-color: var(--ink-3); }
+/* .chip is a small pill. Inside .chips (sidebar filters, preference toggles) it is a clickable control; elsewhere a status badge. */
+.chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line); color: var(--ink-2); background: var(--panel-2); white-space: nowrap; }
+.chips .chip, .chip[data-addskill] { font-size: 12px; padding: 3px 8px; cursor: pointer; user-select: none; }
+.chips .chip:hover, .chip[data-addskill]:hover { border-color: var(--ink-3); }
 .chip.on { background: var(--ink); color: var(--panel); border-color: var(--ink); }
 .chip .c { font: 10.5px var(--mono); opacity: .65; margin-left: 3px; }
 .seg { display: flex; margin: 2px 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
@@ -242,7 +244,6 @@ table.src .err { color: var(--bad); font-size: 12px; }
 .form input.empty { border-color: var(--warn); }
 .setup { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; padding: 14px 16px; margin: 0 0 20px; }
 .setup ol { margin: 8px 0 0; padding-left: 20px; } .setup li { margin: 4px 0; }
-.chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line); color: var(--ink-2); background: var(--panel-2); white-space: nowrap; }
 .chip.profile, .chip.saved { color: var(--good); background: var(--good-soft); border-color: transparent; }
 .chip.ai { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .chip.you { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
@@ -354,6 +355,7 @@ const S = {
   freshOnly: false, liveOnly: true, sel: null, detail: new Map(),
   lastVisit: null, health: null, undo: null,
 };
+const batchN = () => Number(S.prefsData && S.prefsData.prefs && S.prefsData.prefs.autopilot_batch) || 10;   // S.prefsData loads late
 const store = {
   get(k, d) { try { const v = localStorage.getItem("sieve." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("sieve." + k, JSON.stringify(v)); } catch {} },
@@ -361,7 +363,18 @@ const store = {
 
 // ------------------------------------------------------------------ utils
 const $ = (s) => document.querySelector(s);
+// Everything interpolated into innerHTML goes through esc(); the only exceptions are literals in this file (e.g. <kbd> markup).
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// A URL that is safe to put in href / window.open: absolute http(s) only (never javascript:, data:, ...). "" if not.
+function safeUrl(u) {
+  try { const x = new URL(String(u ?? "").trim()); return x.protocol === "http:" || x.protocol === "https:" ? x.href : ""; } catch { return ""; }
+}
+// The server stores naive local time; compare and store local time too (toISOString would be UTC).
+const pad2 = (n) => String(n).padStart(2, "0");
+function localStamp(d = new Date()) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+const stampKey = (s) => String(s || "").replace(" ", "T").slice(0, 19);   // "2026-10-22 11:47" and "2026-10-22T11:47:03.1" compare alike
 function ago(iso) {
   if (!iso) return "";
   const t = new Date(iso.replace(" ", "T")).getTime();
@@ -381,11 +394,23 @@ function shortLoc(loc) {
   const c = cityOf(loc).filter((x) => x !== "Other");
   return c.length ? c.join(" · ") : (loc || "Unknown").slice(0, 40);
 }
-async function api(path, body) {
+// Throws on any non-2xx response. The message is the server's own error text, else `fallback`, else the HTTP status text;
+// err.status / err.data carry the rest. `allow409` is for the one caller where 409 means "already running" (startCrawl).
+async function api(path, body, { allow409 = false, fallback = "" } = {}) {
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-Sieve": "1" }, body: JSON.stringify(body) } : {});
   const j = await r.json().catch(() => ({}));
-  if (!r.ok && r.status !== 409) throw new Error(j.error || r.statusText);
+  if (!r.ok && !(allow409 && r.status === 409)) {
+    const err = new Error(j.error || fallback || r.statusText || `HTTP ${r.status}`);
+    err.status = r.status; err.data = j;
+    throw err;
+  }
   return j;
+}
+// Is the user typing into a text-like control? (Checkboxes, radios and buttons are not typing.)
+const NON_TEXT_INPUT = /^(checkbox|radio|button|submit|reset|range|color|file|image)$/i;
+function isTyping(el = document.activeElement) {
+  if (!el || !el.tagName) return false;
+  return el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !NON_TEXT_INPUT.test(el.type));
 }
 function toast(msg, undo) {
   $("#toastTxt").textContent = msg;
@@ -394,6 +419,20 @@ function toast(msg, undo) {
   $("#toast").classList.add("show");
   clearTimeout(toast.t);
   toast.t = setTimeout(() => $("#toast").classList.remove("show"), undo ? 12000 : 5000);
+}
+
+// Replace an element's HTML but keep what the user typed into Autopilot answer boxes (keyed by question id) and their focus.
+function paint(el, htmlStr) {
+  const kept = new Map(); let focusKey = null, sel = null;
+  el.querySelectorAll("[data-apinput]").forEach((i) => { if (i.value) kept.set(i.dataset.apinput, i.value); });
+  const a = document.activeElement;
+  if (a && a.dataset && a.dataset.apinput !== undefined && el.contains(a)) { focusKey = a.dataset.apinput; try { sel = [a.selectionStart, a.selectionEnd]; } catch {} }
+  el.innerHTML = htmlStr;
+  el.querySelectorAll("[data-apinput]").forEach((i) => {
+    const k = i.dataset.apinput;
+    if (kept.has(k)) i.value = kept.get(k);
+    if (k === focusKey) { i.focus(); try { if (sel) i.setSelectionRange(sel[0], sel[1]); } catch {} }
+  });
 }
 
 // ------------------------------------------------------------------ data
@@ -414,24 +453,25 @@ async function loadHealth() {
   return S.health;
 }
 
-const WEEK_AGO = () => new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 16).replace("T", " ");
+const WEEK_AGO = () => localStamp(new Date(Date.now() - 7 * 864e5));
 const apRunFor = (jobId) => (S.ap || []).find((r) => r.job_id === jobId);       // newest first
 const AP_RANK = { ready: 0, needs_input: 1, waiting_form: 2, filling: 3, opening: 4, starting: 5, queued: 6, failed: 7, closed: 8, submitted: 9, cancelled: 10 };
 const apRank = (j) => { const r = apRunFor(j.id); return r ? (AP_RANK[r.status] ?? 11) : 12; };
 function inView(j, view) {
   if (view === "today") {
-    const r = apRunFor(j.id), day = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+    const r = apRunFor(j.id), day = localStamp().slice(0, 10);
     return !!r && r.status !== "cancelled" && (AP_LIVE.includes(r.status) || (r.updated_at || "").slice(0, 10) === day);
   }
-  if (view === "followup") return j.status === "applied" && !!j.applied_at && j.applied_at <= WEEK_AGO();
+  if (view === "followup") return j.status === "applied" && !!j.applied_at && stampKey(j.applied_at) <= WEEK_AGO();
   if (view === "inbox") return j.status === "new" && j.tier !== "REJECTED" && j.tier !== "STRETCH";
   if (view === "stretch") return j.status === "new" && j.tier === "STRETCH";
   return j.status === view;
 }
+const isNewSince = (j) => !!S.lastVisit && stampKey(j.discovered_at) > S.lastVisit;
 function passesFilters(j, view) {
   const discover = view === "inbox" || view === "stretch";
   if (S.liveOnly && discover && !j.live) return false;
-  if (S.freshOnly && S.lastVisit && !(j.discovered_at > S.lastVisit)) return false;
+  if (S.freshOnly && S.lastVisit && !isNewSince(j)) return false;
   if (S.city && !cityOf(j.location).includes(S.city)) return false;
   if (S.companies.size && !S.companies.has(j.company)) return false;
   if (S.q) {
@@ -465,17 +505,17 @@ function renderNav() {
   const count = (v) => ["insights", "profile", "prefs"].includes(v) ? 0 : v === "mail" ? (S.mail && S.mail.unseen) || 0 : v === "today" ? apLive().filter((r) => r.status === "ready" || r.status === "needs_input").length : v === "rejected"
     ? Object.values(S.rejCounts).reduce((a, b) => a + b, 0)
     : S.jobs.filter((j) => inView(j, v) && (v !== "inbox" && v !== "stretch" || !S.liveOnly || j.live)).length;
-  const item = (v) => `<a data-view="${v.id}" class="${S.view === v.id ? "on" : ""}"><span class="k">${v.key}</span>${v.label}<span class="n">${count(v.id) || ""}</span></a>`;
+  const item = (v) => `<a data-view="${esc(v.id)}" class="${S.view === v.id ? "on" : ""}"><span class="k">${esc(v.key)}</span>${esc(v.label)}<span class="n">${count(v.id) || ""}</span></a>`;
   $("#navDiscover").innerHTML = VIEWS.filter((v) => v.group === "d").map(item).join("");
   $("#navPipeline").innerHTML = VIEWS.filter((v) => v.group === "p").map(item).join("");
   $("#navYou").innerHTML = VIEWS.filter((v) => v.group === "y").map((v) =>
-    `<a data-view="${v.id}" class="${S.view === v.id ? "on" : ""}"><span class="k">${v.key}</span>${v.label}<span class="n">${v.id === "prefs" && S.resumeChanged ? "⚠" : v.id === "autopilot" && apNeedsYou() ? "●" : ""}</span></a>`).join("");
+    `<a data-view="${esc(v.id)}" class="${S.view === v.id ? "on" : ""}"><span class="k">${esc(v.key)}</span>${esc(v.label)}<span class="n">${v.id === "prefs" && S.resumeChanged ? "⚠" : v.id === "autopilot" && apNeedsYou() ? "●" : ""}</span></a>`).join("");
 
   const base = S.jobs.filter((j) => inView(j, S.view === "rejected" ? "inbox" : S.view) && (!S.liveOnly || j.live || !["inbox","stretch"].includes(S.view)));
   const cityCount = {}; const coCount = {};
   base.forEach((j) => { cityOf(j.location).forEach((c) => (cityCount[c] = (cityCount[c] || 0) + 1)); coCount[j.company] = (coCount[j.company] || 0) + 1; });
   $("#cityChips").innerHTML = CITIES.map(([c]) => c).concat(["Other"]).filter((c) => cityCount[c] || S.city === c)
-    .map((c) => `<span class="chip ${S.city === c ? "on" : ""}" data-city="${c}">${c}<span class="c">${cityCount[c] || 0}</span></span>`).join("") || `<span class="chip" style="cursor:default">—</span>`;
+    .map((c) => `<span class="chip ${S.city === c ? "on" : ""}" data-city="${esc(c)}">${esc(c)}<span class="c">${cityCount[c] || 0}</span></span>`).join("") || `<span class="chip" style="cursor:default">—</span>`;
   // Startup boards add hundreds of one-job companies; show the busiest few dozen.
   const cos = Object.entries(coCount).sort((a, b) => b[1] - a[1]).slice(0, 30);
   S.companies.forEach((c) => { if (!coCount[c]) cos.push([c, 0]); });
@@ -493,10 +533,10 @@ function apChip(r) {
   if (!r) return "";
   const pend = r.questions.filter((q) => q.state === "pending").length;
   const cls = r.status === "ready" || r.status === "submitted" ? "s" : r.status === "needs_input" ? "w" : r.status === "failed" || r.status === "closed" ? "r" : "b";
-  return `<span class="tag ${cls}">${AP_LABEL[r.status] || r.status}${r.status === "needs_input" && pend ? " · " + pend : ""}</span>`;
+  return `<span class="tag ${cls}">${esc(AP_LABEL[r.status] || r.status)}${r.status === "needs_input" && pend ? " · " + pend : ""}</span>`;
 }
 function rowHtml(j) {
-  const isNew = S.lastVisit && j.discovered_at > S.lastVisit && j.status === "new";
+  const isNew = isNewSince(j) && j.status === "new";
   const techs = (j.key_technologies || []).slice(0, 5).map((t) => `<span class="tag s">${esc(t)}</span>`).join("");
   const bd = j.score_breakdown || {};
   let extra = apChip(apRunFor(j.id));
@@ -510,7 +550,7 @@ function rowHtml(j) {
     ${scoreBox(j)}
     <div>
       <h3>${esc(j.title)}</h3>
-      <div class="meta"><b>${esc(j.company)}</b><span>·</span><span>${esc(shortLoc(j.location))}</span><span>·</span><span>${when}</span></div>
+      <div class="meta"><b>${esc(j.company)}</b><span>·</span><span>${esc(shortLoc(j.location))}</span><span>·</span><span>${esc(when)}</span></div>
       <div class="tags">${extra}${techs}</div>
     </div>
     ${isNew ? `<span class="newdot">NEW</span>` : ""}
@@ -543,12 +583,12 @@ function renderList() {
     const g = S.rejCounts;
     const gates = [["", "All"], ["seniority", "Seniority"], ["role", "Role type"], ["location", "Location"]];
     head += `<div class="chips" style="padding:8px 0 0">${gates.map(([k, l]) =>
-      `<span class="chip ${S.rejGate === k ? "on" : ""}" data-gate="${k}">${l}<span class="c">${k ? g[k] || 0 : Object.values(g).reduce((a, b) => a + b, 0)}</span></span>`).join("")}</div>`;
+      `<span class="chip ${S.rejGate === k ? "on" : ""}" data-gate="${esc(k)}">${esc(l)}<span class="c">${k ? g[k] || 0 : Object.values(g).reduce((a, b) => a + b, 0)}</span></span>`).join("")}</div>`;
   }
   head += `</div>`;
   let body;
   if (!items.length) {
-    const nb = (S.prefsData && S.prefsData.prefs.autopilot_batch) || 10;
+    const nb = esc(batchN());
     body = S.view === "today"
       ? `<div class="empty"><h4>Nothing prepared yet.</h4>After each crawl, Autopilot fills your top ${nb} applications and they show up here, ready for review.<br><br><button class="btn primary" id="apBatch">Prepare my top ${nb} now</button></div>`
       : S.view === "inbox"
@@ -558,6 +598,7 @@ function renderList() {
     body = items.map(S.view === "rejected" ? rejRowHtml : rowHtml).join("");
   }
   $("#list").innerHTML = head + body;
+  if (S.view === "today") apSig.list = apListSig();
 }
 
 // ------------------------------------------------------------------ render: detail
@@ -604,10 +645,10 @@ function apPanel(jobId) {
   const stats = fields.length ? `<span style="color:var(--ink-3)">${filled}/${fields.length} fields filled${ai ? ` · ${ai} AI draft${ai > 1 ? "s" : ""} (highlighted yellow in the form: read and edit them)` : ""}</span>` : "";
   const banned = fields.filter((f) => /BANS AI/.test(f.src || "")).length;
   const warn = banned ? `<div style="margin:8px 0;padding:8px 10px;border:1px solid var(--bad);border-radius:8px;color:var(--bad)"><b>This form bans AI-written answers.</b> ${banned} answer${banned > 1 ? "s are" : " is"} an AI draft in red. Rewrite ${banned > 1 ? "them" : "it"} in your own words before you submit.</div>` : "";
-  const help = r.status === "ready" ? `<div style="color:var(--ink-2);margin:4px 0 8px">Check the form, tick any consent box, then click <b>Submit</b> yourself. Autopilot never does.</div>` : "";
+  const help = r.status === "ready" && r.headless ? `<div style="color:var(--ink-2);margin:4px 0 8px">Filled in the background, so nothing is on your screen yet. <b>Review application</b> opens it in Chrome, ready to check. Then click <b>Submit</b> yourself. Autopilot never does.</div>` : r.status === "ready" ? `<div style="color:var(--ink-2);margin:4px 0 8px">Check the form, tick any consent box, then click <b>Submit</b> yourself. Autopilot never does.</div>` : "";
   return `<div class="ap-card ${cls}" style="margin-top:14px">
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>Autopilot</b>${apChip(r)}${stats}<span style="flex:1"></span>
-      ${live ? `<button class="btn ${r.status === "ready" ? "primary" : ""}" data-apfocus="${r.id}">Review application ▶ <kbd>v</kbd></button>` : ""}</div>
+      ${live ? `<button class="btn ${r.status === "ready" ? "primary" : ""}" data-apfocus="${esc(r.id)}">Review application ▶ <kbd>v</kbd></button>` : ""}</div>
     ${r.status === "ready" ? "" : `<div style="color:var(--ink-2);margin:6px 0 2px">${esc(r.message || "")}</div>`}${warn}${help}
     ${apQuestions(r)}${r.status !== "needs_input" ? apReview(r) : ""}</div>`;
 }
@@ -617,8 +658,8 @@ async function renderDetail(keepScroll) {
   const id = S.sel;
   let d = S.detail.get(id);
   if (!d) {
-    el.innerHTML = `<div class="d-wrap" style="color:var(--ink-3)">Loading…</div>`;
-    try { d = await api("/api/job?id=" + encodeURIComponent(id)); } catch (e) { el.innerHTML = `<div class="d-wrap">Couldn't load: ${esc(e.message)}</div>`; return; }
+    paint(el, `<div class="d-wrap" style="color:var(--ink-3)">Loading…</div>`);
+    try { d = await api("/api/job?id=" + encodeURIComponent(id)); } catch (e) { paint(el, `<div class="d-wrap">Couldn't load: ${esc(e.message)}</div>`); return; }
     S.detail.set(id, d);
     if (S.sel !== id) return;
   }
@@ -628,7 +669,7 @@ async function renderDetail(keepScroll) {
   const st = live.status;
 
   const level = rejected && bd.gate === "seniority" ? bd.reason
-    : bd.experience_source ? `JD says “${bd.experience_source}”` : "No years requirement found in the JD";
+    : bd.experience_source ? `JD says “${bd.experience_source}”` : bd.experience_parsed === false ? "Years requirement not checked (rejected on role/location first)" : "No years requirement found in the JD";
   const why = rejected
     ? `<div class="sec"><h4>Why it was filtered out</h4><div class="why" style="grid-template-columns:1fr">
          <div class="c"><div class="l">${esc(bd.gate || "gate")}</div><div class="v" style="color:var(--bad)">${esc(bd.reason || "")}</div>
@@ -638,7 +679,7 @@ async function renderDetail(keepScroll) {
          <div class="c"><div class="l">Location</div><div class="v">${esc(bd.location_label || "—")}</div><div class="s">${esc(d.location)}</div></div>
          <div class="c"><div class="l">Role</div><div class="v">${esc(bd.domain_label || "—")}</div><div class="s">${d.tier === "STRETCH" ? esc((d.summary_reasons || [])[0] || "") : "Engineering IC role"}</div></div>
        </div></div>
-       <div class="sec"><h4>Match ${Math.round(d.score)}/100</h4><div class="bars">
+       <div class="sec"><h4>Match ${esc(Math.round(d.score))}/100</h4><div class="bars">
          ${bar("Stack", bd.stack || 0, 40)}${bar("Domain", bd.domain || 0, 25)}${bar("Level", bd.level || 0, 20)}${bar("Location", bd.location || 0, 5)}
        </div>
        <div class="tags" style="margin-top:12px">${(d.key_technologies || []).map((t) => `<span class="tag s">✓ ${esc(t)}</span>`).join("")}
@@ -647,14 +688,16 @@ async function renderDetail(keepScroll) {
   const pipeBtns = st === "applied" || st === "interviewing" || st === "offer"
     ? `<button class="btn" data-act="interviewing">Interviewing <kbd>i</kbd></button><button class="btn" data-act="offer">Offer</button>`
     : "";
-  el.innerHTML = `<div class="d-wrap">
+  const postUrl = safeUrl(d.url);
+  paint(el, `<div class="d-wrap">
     <button class="btn ghost back" id="backBtn">← Back</button>
-    <div class="d-co"><b>${esc(d.company)}</b><span>·</span><span>${esc(d.location)}</span><span>·</span><span>found ${ago(d.discovered_at)}</span></div>
+    <div class="d-co"><b>${esc(d.company)}</b><span>·</span><span>${esc(d.location)}</span><span>·</span><span>found ${esc(ago(d.discovered_at))}</span></div>
     <h1 class="d-title">${esc(d.title)}</h1>
     <div class="actions">
-      ${(() => { const sup = autofillSupport(d); return `<button class="btn primary" id="prepBtn" title="${esc(sup.note || "Opens the application form and autofills it")}">${sup.label}${sup.level === "basic" ? " <span style='opacity:.75;font-size:11px'>(basic)</span>" : ""} <kbd>p</kbd></button>`; })()}
+      ${(() => { const sup = autofillSupport(d); return `<button class="btn primary" id="prepBtn" title="${esc(sup.note || "Opens the application form and autofills it")}">${esc(sup.label)}${sup.level === "basic" ? " <span style='opacity:.75;font-size:11px'>(basic)</span>" : ""} <kbd>p</kbd></button>`; })()}
       ${autofillSupport(d).level !== "none" ? `<button class="btn" id="apBtn" title="Opens Chrome, fills the application, asks you what it can't answer, and stops for your review. You click Submit.">Autopilot ▶ <kbd>f</kbd></button>` : ""}
-      <a class="btn" href="${esc(d.url)}" target="_blank" rel="noopener" id="applyLink">Posting ↗ <kbd>o</kbd></a>
+      ${postUrl ? `<a class="btn" href="${esc(postUrl)}" target="_blank" rel="noopener" id="applyLink">Posting ↗ <kbd>o</kbd></a>`
+        : `<span class="btn" id="applyLink" aria-disabled="true" title="This posting has no valid web address" style="opacity:.5;cursor:default">Posting ↗ <kbd>o</kbd></span>`}
       <button class="btn" id="refBtn">Referral <kbd>r</kbd></button>
       <button class="btn" data-act="pending">Save <kbd>s</kbd></button>
       <button class="btn" data-act="applied">Applied <kbd>a</kbd></button>
@@ -662,7 +705,7 @@ async function renderDetail(keepScroll) {
       <button class="btn ghost" data-act="archived">Skip <kbd>x</kbd></button>
       <span class="spacer"></span>
       ${live.live === false ? `<span class="status-badge closed">Posting closed</span>` : ""}
-      <span class="status-badge ${st}">${STATUS_LABEL[st] || st}${live.applied_at ? " · " + esc(live.applied_at) : ""}</span>
+      <span class="status-badge ${esc(st)}">${esc(STATUS_LABEL[st] || st)}${live.applied_at ? " · " + esc(live.applied_at) : ""}</span>
     </div>
     <div class="applybar" id="applyBar"><span>Did you submit the application? (Autofill marks it automatically when you click Submit.)</span>
       <button class="btn primary" data-act="applied">Yes, mark applied</button><button class="btn ghost" id="notYet">Not yet</button></div>
@@ -671,7 +714,8 @@ async function renderDetail(keepScroll) {
     ${mailForJob(live)}
     <div class="sec"><h4>Notes</h4><textarea class="notes" id="notes" placeholder="Referral, recruiter name, resume version…">${esc(live.notes || "")}</textarea></div>
     <div class="sec"><h4>Description</h4><div class="desc">${descHtml(d.blocks || []) || `<p style="color:var(--ink-3)">No description captured — open the posting.</p>`}</div></div>
-  </div>`;
+  </div>`);
+  apSig.detail = apDetailSig();
   el.classList.add("open");
   if (!keepScroll) el.scrollTop = 0;
 }
@@ -692,21 +736,21 @@ function showSources() {
   const rows = h.sources.slice().sort((a, b) => (!!b.error - !!a.error) || (b.count || 0) - (a.count || 0)).map((s) => `<tr>
       <td><span class="dot ${s.error ? "bad" : s.last_success_at ? "" : "warn"}" style="display:inline-block;margin-right:7px"></span>${esc(s.company)}</td>
       <td style="color:var(--ink-3)">${esc(s.type)}</td>
-      <td class="num">${s.count ?? "—"}</td>
-      <td>${s.error ? `<div class="err">${esc(s.error)}</div><div style="color:var(--ink-3);font-size:12px">last OK ${ago(s.last_success_at) || "never"}</div>` : ago(s.last_success_at)}</td></tr>`).join("");
+      <td class="num">${esc(s.count ?? "—")}</td>
+      <td>${s.error ? `<div class="err">${esc(s.error)}</div><div style="color:var(--ink-3);font-size:12px">last OK ${esc(ago(s.last_success_at) || "never")}</div>` : esc(ago(s.last_success_at))}</td></tr>`).join("");
   $("#modal").innerHTML = `<h3>Sources</h3>
-    <div class="sub">${h.live_postings} live postings. A failed source keeps its previous jobs; they're only marked closed after a successful crawl stops listing them.
+    <div class="sub">${esc(h.live_postings)} live postings. A failed source keeps its previous jobs; they're only marked closed after a successful crawl stops listing them.
     YC Startups and Wellfound store each job under the startup's own name, so their postings aren't auto-closed when they disappear.</div>
     <table class="src"><tr><th>Company</th><th>Via</th><th style="text-align:right">Postings</th><th>Last crawl</th></tr>${rows}</table>
-    <div style="margin-top:14px;text-align:right"><button class="btn" onclick="closeModal()">Close <kbd>esc</kbd></button></div>`;
+    <div style="margin-top:14px;text-align:right"><button class="btn" data-closemodal>Close <kbd>esc</kbd></button></div>`;
   $("#scrim").classList.add("show");
 }
 function showHelp() {
-  const k = [["j / ↓", "Next job"], ["k / ↑", "Previous job"], ["p", "Prepare application (opens form + autofills)"], ["f", "Autopilot: Chrome fills it, asks you, you review + Submit"], ["v", "Jump to this job's filled Chrome tab"], ["m", "Mail: replies from companies (Gmail)"], ["t", "Today: applications Autopilot prepared"], ["r", "Get a referral (drafted message)"], ["o / Enter", "Open the posting in a new tab"], ["s", "Save (or rescue a filtered-out job)"],
-    ["a", "Mark applied"], ["i", "Mark interviewing"], ["x", "Skip"], ["u", "Move back to inbox"], ["/", "Search"], ["1–9, 0", "Switch view"], ["c", "Crawl now"], ["Esc", "Close / clear"]];
+  const k = [["j / ↓", "Next job"], ["k / ↑", "Previous job"], ["p", "Prepare application (opens form + autofills)"], ["f", "Autopilot: Chrome fills it, asks you, you review + Submit"], ["v", "Jump to this job's filled Chrome tab"], ["m", "Mail: replies from companies (Gmail)"], ["t", "Today: applications Autopilot prepared"], ["r", "Get a referral (drafted message)"], ["o / Enter", "Open the posting in a new tab (Enter on a focused button presses that button)"], ["s", "Save (or rescue a filtered-out job)"],
+    ["a", "Mark applied"], ["i", "Mark interviewing"], ["x", "Skip"], ["u", "Move back to inbox"], ["/", "Search"], ["1–9, 0", "Switch view"], ["c c", "Crawl now (press twice)"], ["Esc", "Close / clear"]];
   $("#modal").innerHTML = `<h3>Keyboard</h3><div class="sub">Triage the inbox without touching the mouse.</div>
-    <table class="src">${k.map(([a, b]) => `<tr><td style="width:120px"><kbd>${a}</kbd></td><td>${b}</td></tr>`).join("")}</table>
-    <div style="margin-top:14px;text-align:right"><button class="btn" onclick="closeModal()">Close <kbd>esc</kbd></button></div>`;
+    <table class="src">${k.map(([a, b]) => `<tr><td style="width:120px"><kbd>${esc(a)}</kbd></td><td>${esc(b)}</td></tr>`).join("")}</table>
+    <div style="margin-top:14px;text-align:right"><button class="btn" data-closemodal>Close <kbd>esc</kbd></button></div>`;
   $("#scrim").classList.add("show");
 }
 function closeModal() { $("#scrim").classList.remove("show"); }
@@ -726,13 +770,27 @@ async function setView(v) {
   if (wide) {
     renderNav();
     $("#side").classList.remove("open");
-    return v === "insights" ? renderInsights() : v === "prefs" ? renderPrefs() : v === "autopilot" ? renderAutopilot() : v === "mail" ? renderMail() : renderProfile();
+    if (v === "autopilot") { await renderAutopilot(); apKick(); return; }
+    return v === "insights" ? renderInsights() : v === "prefs" ? renderPrefs() : v === "mail" ? renderMail() : renderProfile();
   }
   if (v === "rejected") await loadRejected();
-  if (v === "today") { try { S.ap = (await api("/api/autopilot")).runs; } catch {} }
+  if (v === "today") await apKick();
   render(); renderDetail();
-  if (v === "today") pollAutopilot();
   $("#side").classList.remove("open");
+}
+const WIDE_VIEWS = ["insights", "profile", "prefs", "autopilot", "mail"];
+// The list view a job belongs in: the current one if it contains the job, else the first VIEWS entry that does.
+function viewFor(id) {
+  const j = S.byId.get(id);
+  if (!j) return S.rejected.some((x) => x.id === id) ? "rejected" : WIDE_VIEWS.includes(S.view) ? "inbox" : S.view;
+  if (inView(j, S.view)) return S.view;
+  const hit = VIEWS.find((x) => !WIDE_VIEWS.includes(x.id) && inView(j, x.id));
+  return hit ? hit.id : WIDE_VIEWS.includes(S.view) ? "inbox" : S.view;
+}
+async function openJob(id) {
+  const v = viewFor(id);
+  if (v !== S.view || WIDE_VIEWS.includes(S.view)) await setView(v);
+  select(id, true);
 }
 function select(id, scroll) {
   S.sel = id; renderDetail();
@@ -754,7 +812,7 @@ async function setStatus(id, status, { silent } = {}) {
   const items = visible();
   const idx = items.findIndex((x) => x.id === id);
   const r = await api("/api/status", { id, status });
-  if (j) { j.status = r.status; j.applied_at = r.applied_at; j.status_changed_at = new Date().toISOString(); }
+  if (j) { j.status = r.status; j.applied_at = r.applied_at; j.status_changed_at = localStamp(); }
   else await loadJobs();
   if (S.view === "rejected") await loadRejected();
   S.detail.delete(id);
@@ -768,12 +826,16 @@ async function setStatus(id, status, { silent } = {}) {
 function openApply() {
   const j = S.byId.get(S.sel) || S.rejected.find((x) => x.id === S.sel);
   if (!j) return;
-  window.open(j.url, "_blank", "noopener");
+  const url = safeUrl(j.url);
+  if (!url) return toast("This posting has no valid web address.");
+  window.open(url, "_blank", "noopener");
   const bar = $("#applyBar"); if (bar && j.status !== "applied") bar.classList.add("show");
 }
 async function startCrawl() {
+  let r;
+  try { r = await api("/api/crawl", {}, { allow409: true }); }       // 409 here just means "a crawl is already running"
+  catch (e) { return toast(e.message); }
   pollCrawl.wasRunning = true;
-  const r = await api("/api/crawl", {});
   toast(r.started ? "Crawl started — this takes a few minutes." : "A crawl is already running.");
   await loadHealth(); pollCrawl();
 }
@@ -814,7 +876,8 @@ function prepare() {
   const j = S.byId.get(S.sel) || S.detail.get(S.sel);
   if (!j) return;
   const sup = autofillSupport(j);
-  const url = (j.apply_url || j.url).split("#")[0];
+  const url = (safeUrl(j.apply_url) || safeUrl(j.url)).split("#")[0];
+  if (!url) return toast("This posting has no valid web address.");
   window.open(sup.level === "none" ? url : url + "#sieve", "_blank", "noopener");
   if (j.status === "new") setStatus(j.id, "pending", { silent: true });
   if (sup.level === "none") return toast(sup.note);
@@ -835,13 +898,13 @@ async function referral() {
       <div style="font-size:12px;color:var(--ink-3);margin:6px 0 14px">${r.ai ? "AI draft from your resume + the JD. Edit freely." : "Template (AI unavailable)."} LinkedIn connection notes max out at 300 characters: <span id="refLen"></span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
         <button class="btn" id="refCopy">Copy message</button>
-        <a class="btn primary" href="${esc(r.search_url)}" target="_blank" rel="noopener">Find people at ${esc(j.company)} ↗</a>
-        <button class="btn ghost" onclick="closeModal()">Close</button></div>`;
+        ${safeUrl(r.search_url) ? `<a class="btn primary" href="${esc(safeUrl(r.search_url))}" target="_blank" rel="noopener">Find people at ${esc(j.company)} ↗</a>` : ""}
+        <button class="btn ghost" data-closemodal>Close</button></div>`;
     const len = () => { const n = $("#refMsg").value.length; $("#refLen").textContent = n + " chars"; $("#refLen").style.color = n > 300 ? "var(--warn)" : ""; };
     $("#refMsg").addEventListener("input", len); len();
     $("#refCopy").onclick = async () => { try { await navigator.clipboard.writeText($("#refMsg").value); toast("Copied."); } catch { $("#refMsg").select(); } };
   } catch (e) {
-    $("#modal").innerHTML = `<h3>Get a referral</h3><div class="sub">${esc(e.message)}</div><button class="btn" onclick="closeModal()">Close</button>`;
+    $("#modal").innerHTML = `<h3>Get a referral</h3><div class="sub">${esc(e.message)}</div><button class="btn" data-closemodal>Close</button>`;
   }
 }
 
@@ -864,7 +927,7 @@ async function renderInsights() {
   const inbox = S.jobs.filter((j) => inView(j, "inbox") && j.live).length;
   const max = Math.max(...radar.skills.map((x) => x.pct), 1);
   $("#list").innerHTML = `<div class="page">
-    <h2>Insights</h2><p class="lead">What the ${radar.total_jobs} jobs that pass your filter ask for, and how your pipeline is moving.</p>
+    <h2>Insights</h2><p class="lead">What the ${esc(radar.total_jobs)} jobs that pass your filter ask for, and how your pipeline is moving.</p>
     <div class="cards">
       <div class="card"><div class="l">Today</div><div class="v">${p.applied_today}/${p.goal}</div><div class="s">applications vs goal</div></div>
       <div class="card"><div class="l">Last 7 days</div><div class="v">${p.applied_week}</div><div class="s">${p.streak ? p.streak + "-day streak" : "start a streak today"}</div></div>
@@ -876,7 +939,7 @@ async function renderInsights() {
       ${radar.gaps.length ? `Biggest gaps vs your resume: <b>${radar.gaps.map((g) => esc(g.skill)).join(", ")}</b>. If you've done any of these, put it on the resume — the ATS keyword screen can't see what isn't written.` : ""}</p>
     <div class="legend"><span><i style="background:var(--accent)"></i>on your resume</span><span><i style="background:var(--ink-3)"></i>missing</span></div>
     <div class="radar">${radar.skills.map((x) => `<span class="t ${!x.on_resume && x.pct >= 8 ? "gap" : ""}">${esc(x.skill)}</span>
-      <span class="b"><i class="${x.on_resume ? "have" : ""}" style="width:${(x.pct / max) * 100}%"></i></span><span class="n">${x.pct}%</span>`).join("")}</div>
+      <span class="b"><i class="${x.on_resume ? "have" : ""}" style="width:${(x.pct / max) * 100}%"></i></span><span class="n">${esc(x.pct)}%</span>`).join("")}</div>
     ${p.follow_ups.length ? `<h3 style="margin:24px 0 8px">Follow up</h3><table class="ans">${p.follow_ups.map((a) =>
       `<tr><td><b>${esc(a.company)}</b> — ${esc(a.title)}</td><td>applied ${esc(a.applied_at)} · <a href="#" data-jump="${esc(a.id)}">open</a></td></tr>`).join("")}</table>` : ""}
   </div>`;
@@ -893,7 +956,7 @@ async function renderProfile() {
       Blank fields are left for you on the form (outlined red). Resume: ${pr.resume ? `found ✓ <span style="color:var(--ink-3)">(${esc(pr.resume_file)})</span>` : "<b style='color:var(--bad)'>not found — put a PDF in the resume folder or set RESUME_PATH in .env</b>"}</p>
     ${extInstalled() ? `<div class="setup" style="border-color:var(--good);background:var(--good-soft)"><b>Autofill installed ✓</b> (v${esc(document.documentElement.dataset.sieveExt)}). On any application form: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> fills it.</div>` : setupHtml()}
     <form class="form" id="profForm">${pr.fields.map(([k, label, hint]) => `<label>${esc(label)}
-      <input name="${k}" value="${esc(v[k] || "")}" placeholder="${esc(hint)}" class="${important.includes(k) && !v[k] ? "empty" : ""}"></label>`).join("")}</form>
+      <input name="${esc(k)}" value="${esc(v[k] || "")}" placeholder="${esc(hint)}" class="${important.includes(k) && !v[k] ? "empty" : ""}"></label>`).join("")}</form>
     <div style="margin:14px 0 26px;display:flex;gap:8px;align-items:center"><button class="btn primary" id="profSave">Save profile</button>
       <span style="color:var(--ink-3);font-size:12.5px">Orange = most Indian application forms ask this; fill it once.</span></div>
     <h3 style="margin:0 0 4px">Learned answers <span style="color:var(--ink-3);font-weight:400;font-size:13px">${an.answers.length}</span></h3>
@@ -914,15 +977,15 @@ function mailRow(m, withJob) {
   const [label, cls] = MAIL_KIND[m.kind] || [m.kind, ""];
   const sug = MAIL_SUGGEST[m.kind], st = m.job_id && (S.byId.get(m.job_id) || {}).status;
   const act = sug && m.job_id && st && st !== sug
-    ? `<button class="btn" data-mailst="${esc(m.job_id)}|${sug}">${sug === "archived" ? "Move to Skipped" : "Mark " + (STATUS_LABEL[sug] || sug)}</button>` : "";
+    ? `<button class="btn" data-mailst="${esc(m.job_id)}|${esc(sug)}">${sug === "archived" ? "Move to Skipped" : "Mark " + (STATUS_LABEL[sug] || sug)}</button>` : "";
   return `<div class="ap-card ${m.kind === "interview" || m.kind === "assessment" || m.kind === "offer" ? "needs" : ""}" style="margin:0 0 10px">
-    <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><span class="chip ${cls}">${label}</span><b>${esc(m.company || "")}</b>
+    <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><span class="chip ${esc(cls)}">${esc(label)}</span><b>${esc(m.company || "")}</b>
       <span style="color:var(--ink-3);font-size:12.5px">${esc(m.received_at || "")}${!m.seen ? " · <b style='color:var(--accent)'>new</b>" : ""}</span><span style="flex:1"></span>
       ${withJob && m.job_id ? `<a href="#" data-jump="${esc(m.job_id)}" style="font-size:12.5px;color:var(--accent)">${esc((m.title || "open job").slice(0, 50))}</a>` : ""}</div>
     <div style="margin:4px 0 2px;font-weight:600">${esc(m.subject || "")}</div>
     <div style="color:var(--ink-3);font-size:12.5px">${esc(m.sender || "")}</div>
     <div style="color:var(--ink-2);margin:6px 0">${esc((m.snippet || "").slice(0, 260))}…</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="${gmailLink(m)}" target="_blank" rel="noopener">Open in Gmail ↗</a>${act}</div></div>`;
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="${esc(gmailLink(m))}" target="_blank" rel="noopener">Open in Gmail ↗</a>${act}</div></div>`;
 }
 function mailForJob(j) {
   const ev = (S.mail && S.mail.events || []).filter((m) => m.job_id === j.id || (m.company && m.company === j.company));
@@ -942,7 +1005,7 @@ async function renderMail() {
         <li>Google account → Security → turn on <b>2-Step Verification</b> (app passwords need it).</li>
         <li>Open <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>, name it “Sieve”, and copy the 16-letter password.</li>
         <li>Paste it below. It is saved only in <code>~/.config/sieve/gmail.json</code> (readable by you only). Revoke it on the same Google page any time.</li></ol></div>
-      <form class="form" id="mailForm" onsubmit="return false" style="margin-top:14px">
+      <form class="form" id="mailForm" style="margin-top:14px">
         <label>Gmail address<input name="user" id="mailUser" value="${esc(prof.email || "")}" placeholder="you@gmail.com" autocomplete="username"></label>
         <label>App password<input name="app_password" id="mailPw" type="password" placeholder="xxxx xxxx xxxx xxxx" autocomplete="off"></label></form>
       <div style="margin:12px 0"><button class="btn primary" id="mailConnect">Connect Gmail</button></div></div>`;
@@ -968,32 +1031,76 @@ async function autopilotStart() {
   if (!j) return;
   if (autofillSupport(j).level === "none") return toast("Autopilot doesn't run on this site.");
   try {
-    await api("/api/autopilot/start", { id: j.id });
+    await api("/api/autopilot/start", { id: j.id }, { fallback: "Autopilot couldn't start this application." });
   } catch (e) { return toast(e.message); }
   if (j.status === "new") { j.status = "pending"; }
   toast("Autopilot is opening Chrome…");
-  await pollAutopilot();
+  await pollAutopilot(true);
   await setView("today");
   select(j.id, true);
 }
 async function apAnswer(id, answer, skip) {
-  await api("/api/autopilot/answer", { id: +id, answer, skip: !!skip });
-  await pollAutopilot(true);
+  try {
+    await api("/api/autopilot/answer", { id: +id, answer, skip: !!skip }, { fallback: "That question was already answered or its run has ended." });
+  } catch (e) { toast(e.message); }
+  await pollAutopilot(true);                        // either way, show the current state (a stale question disappears)
 }
-let apTimer, apSig = "", apSubN = null;
-function apRefreshViews(force) {
-  if (S.view === "autopilot") return renderAutopilot();
-  if (S.view === "today") renderList();
-  const busy = document.activeElement && document.activeElement.closest && document.activeElement.closest("#detail input, #detail textarea");
-  if (S.sel && apRunFor(S.sel) && (force || !busy)) renderDetail(true);       // never wipe a half-typed answer
+async function apBatch(btn) {
+  btn.disabled = true; btn.textContent = "Queuing…";
+  try {
+    const r = await api("/api/autopilot/batch", { n: batchN() }, { fallback: "Autopilot couldn't queue a batch." });
+    toast(r.queued.length ? `Autopilot is opening ${r.queued.length} applications in Chrome…` : "No new eligible jobs on supported forms.");
+    await loadJobs();
+  } catch (e) { toast(e.message); }
+  return pollAutopilot(true);
 }
 async function apFocus(runId) {
-  try { await api("/api/autopilot/focus", { run: +runId }); toast("Switching to the Chrome tab…"); }
-  catch { toast("That tab is closed. Press f on the job to open it again."); }
+  try {
+    const r = await api("/api/autopilot/focus", { run: +runId }, { fallback: "That tab is closed. Press f on the job to open it again." });
+    if (!r.ok) throw new Error("That tab is closed. Press f on the job to open it again.");
+    toast(r.mode === "opened" ? "Opening it in Chrome (filling from your saved answers)…" : "Switching to the Chrome tab…");
+  } catch (e) { toast(e.message); }
+  await pollAutopilot(true);
+}
+async function apStop(runId) {
+  try {
+    const r = await api("/api/autopilot/stop", { run: +runId }, { fallback: "Couldn't stop that run." });
+    toast(r.ok ? "Autopilot stopped." : "That run had already finished.");
+  } catch (e) { toast(e.message); }
+  return pollAutopilot(true);
+}
+
+// One guarded poll timer. apSig records what each view last painted, so a poll repaints only what changed.
+let apTimer = 0, apSeq = 0, apForce = false, apDirty = false, apAt = 0, apSubN = null;
+const apSig = { list: "", detail: "" };
+const apQ = (r) => r.questions.map((q) => [q.id, q.state]);
+// The list/page signature ignores run messages except on the Autopilot page, where they are shown.
+const apListSig = () => JSON.stringify((S.ap || []).slice(0, 25).map((r) => [r.id, r.status, apQ(r), S.view === "autopilot" ? r.message : 0]));
+const apDetailSig = () => { const r = S.sel && apRunFor(S.sel); return JSON.stringify(r ? [r.id, r.status, r.message, r.headless, apQ(r)] : null); };
+function apSchedule(ms = 2500) { clearTimeout(apTimer); apTimer = setTimeout(() => { apTimer = 0; pollAutopilot(); }, ms); }
+// Poll now unless a poll just finished; either way make sure the timer is armed.
+function apKick() { if (Date.now() - apAt < 1500) { if (!apTimer) apSchedule(); return Promise.resolve(); } return pollAutopilot(); }
+const apTyping = () => { const a = document.activeElement; return !!(a && a.matches && a.matches("input, textarea") && a.closest("#list, #detail")); };
+// Repaint what changed. Returns false when skipped because the user is typing (the signature stays stale, so it retries).
+function apRefreshViews(wantList, wantDetail, force) {
+  const needList = wantList && (S.view === "autopilot" || S.view === "today");
+  const needDetail = wantDetail && !WIDE_VIEWS.includes(S.view) && S.sel && apRunFor(S.sel);
+  if (!needList && !needDetail) return true;
+  if (!force && apTyping()) return false;
+  if (needList) { if (S.view === "autopilot") renderAutopilot(); else renderList(); }
+  if (needDetail) renderDetail(true);
+  return true;
 }
 async function pollAutopilot(force) {
-  clearTimeout(apTimer);
-  try { S.ap = (await api("/api/autopilot")).runs; } catch { return; }
+  clearTimeout(apTimer); apTimer = 0;
+  if (force) apForce = true;
+  const seq = ++apSeq;
+  let runs;
+  try { runs = (await api("/api/autopilot")).runs; }
+  catch { if (seq === apSeq && (apActive() || ["autopilot", "today"].includes(S.view))) apSchedule(6000); return; }
+  if (seq !== apSeq) return;                       // a newer poll is in flight and will paint
+  S.ap = runs; apAt = Date.now();
+  force = apForce; apForce = false;
   const live = apLive(), a = live[0];
   const need = live.filter((r) => r.status === "needs_input").length, ready = live.filter((r) => r.status === "ready").length, busy = live.length - need - ready;
   const pill = $("#apPill");
@@ -1003,14 +1110,13 @@ async function pollAutopilot(force) {
     $("#apDot").style.background = need ? "var(--warn)" : busy ? "var(--accent)" : "var(--good)";
   }
   renderNav();
-  // Re-render the page only when something changed, so a half-typed answer is never wiped.
-  const sig = JSON.stringify((S.ap || []).slice(0, 25).map((r) => [r.id, r.status, r.message, r.questions.map((q) => q.state)]));
   const subN = S.ap.filter((r) => r.status === "submitted").length;
   if (apSubN !== null && subN > apSubN) { try { await loadJobs(); } catch {} renderNav(); }   // a submit flips the job to Applied
   apSubN = subN;
-  if (force || sig !== apSig) apRefreshViews(force);
-  apSig = sig;
-  if (a || ["autopilot", "today"].includes(S.view)) apTimer = setTimeout(pollAutopilot, 2500);
+  if (seq !== apSeq) return;
+  const wantList = force || apListSig() !== apSig.list, wantDetail = force || apDetailSig() !== apSig.detail;
+  apDirty = (wantList || wantDetail) && !apRefreshViews(wantList, wantDetail, force);
+  if (a || apDirty || ["autopilot", "today"].includes(S.view)) apSchedule();   // the only place polling is scheduled
 }
 const AP_SRC = (f) => {
   const cls = f.state === "ai" ? "ai" : f.state === "you" ? "you" : f.src === "you answered" ? "ans-by" : f.src === "profile" || f.src === "saved answer" ? "profile" : "";
@@ -1018,12 +1124,15 @@ const AP_SRC = (f) => {
 };
 function apRunCard(r) {
   const live = AP_LIVE.includes(r.status);
-  const pend = r.questions.filter((q) => q.state === "pending");
   const cls = r.status === "needs_input" ? "needs" : r.status === "ready" ? "ready" : "";
-  const label = { queued: "Queued", starting: "Starting", opening: "Opening Chrome", waiting_form: "Waiting for the form", filling: "Filling", needs_input: "Needs you", ready: "Ready for your review", submitted: "Submitted", closed: "Closed", failed: "Failed", cancelled: "Stopped" }[r.status] || r.status;
-  const qHtml = apQuestions(r);
-  const review = apReview(r);
-  return apCardHtml(r, live, cls, label, qHtml, review);
+  const chipCls = r.status === "needs_input" ? "ai" : r.status === "ready" || r.status === "submitted" ? "profile" : r.status === "failed" ? "you" : "";
+  return `<div class="ap-card ${cls}">
+    <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"><b>${esc(r.company || "")} ${r.company ? "—" : ""} ${esc(r.title || (r.url || "").slice(0, 60))}</b>
+      <span class="chip ${chipCls}">${esc(AP_LABEL[r.status] || r.status)}</span>
+      <span style="flex:1"></span>${live ? `<button class="btn ghost" data-apstop="${esc(r.id)}">Stop</button>` : ""}
+      ${r.job_id ? `<a href="#" data-jump="${esc(r.job_id)}" style="font-size:12.5px;color:var(--accent)">open job</a>` : ""}</div>
+    <div style="color:var(--ink-2);margin:4px 0 2px">${esc(r.message || "")}</div>
+    ${apQuestions(r)}${apReview(r)}</div>`;
 }
 function apQuestions(r) {
   const pend = r.questions.filter((q) => q.state === "pending");
@@ -1031,31 +1140,22 @@ function apQuestions(r) {
     const opts = q.options && q.options.length && q.options.length <= 12;
     const longList = q.options && q.options.length > 12;
     return `<div class="ap-q"><b>${esc(q.label)}</b>
-      ${opts ? `<div class="ap-opts">${q.options.map((o) => `<button class="btn" data-apid="${q.id}" data-apopt="${esc(o)}">${esc(o)}</button>`).join("")}
-        <button class="btn ghost" data-apskip="${q.id}">Skip</button></div>`
-        : `<div class="ap-opts"><input type="text" data-apinput="${q.id}" placeholder="${longList ? "Type to match the dropdown" : "Your answer"}" ${longList ? `list="dl${q.id}"` : ""} onkeydown="if(event.key==='Enter'){event.preventDefault();this.nextElementSibling.click()}">
-        <button class="btn primary" data-apq="${q.id}">Answer</button><button class="btn ghost" data-apskip="${q.id}">Skip</button>
-        ${longList ? `<datalist id="dl${q.id}">${q.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>` : ""}</div>`}
+      ${opts ? `<div class="ap-opts">${q.options.map((o) => `<button class="btn" data-apid="${esc(q.id)}" data-apopt="${esc(o)}">${esc(o)}</button>`).join("")}
+        <button class="btn ghost" data-apskip="${esc(q.id)}">Skip</button></div>`
+        : `<div class="ap-opts"><input type="text" data-apinput="${esc(q.id)}" placeholder="${longList ? "Type to match the dropdown" : "Your answer"}" ${longList ? `list="dl${esc(q.id)}"` : ""}>
+        <button class="btn primary" data-apq="${esc(q.id)}">Answer</button><button class="btn ghost" data-apskip="${esc(q.id)}">Skip</button>
+        ${longList ? `<datalist id="dl${esc(q.id)}">${q.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>` : ""}</div>`}
       <div style="font-size:12px;color:var(--ink-3);margin-top:4px">Saved for next time, so you won't be asked again.</div></div>`;
   }).join("");
 }
 function apReview(r) {
   let review = "";
   if (r.report && r.report.pages && r.report.pages.length) {
-    review = r.report.pages.map((pg) => `<details ${r.status === "needs_input" ? "open" : ""} style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Page ${pg.n} — what's on the form <span style="color:var(--ink-3);font-weight:400">(${pg.fields.filter((f) => f.value).length}/${pg.fields.length} filled)</span>${pg.shot ? ` · <a href="/api/autopilot/shot?run=${r.id}&page=${pg.n}" target="_blank">screenshot</a>` : ""}</summary>
+    review = r.report.pages.map((pg) => `<details ${r.status === "needs_input" ? "open" : ""} style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Page ${esc(pg.n)} — what's on the form <span style="color:var(--ink-3);font-weight:400">(${pg.fields.filter((f) => f.value).length}/${pg.fields.length} filled)</span>${pg.shot ? ` · <a href="/api/autopilot/shot?run=${encodeURIComponent(r.id)}&page=${encodeURIComponent(pg.n)}" target="_blank">screenshot</a>` : ""}</summary>
       <table class="ans" style="margin-top:6px">${pg.fields.map((f) => `<tr><td>${esc(f.label)}${f.required ? " *" : ""}</td>
         <td>${f.value ? esc(String(f.value).slice(0, 400)) : `<span style="color:var(--bad)">— empty —</span>`}</td><td style="width:170px;text-align:right">${AP_SRC(f)}</td></tr>`).join("")}</table></details>`).join("");
   }
   return review;
-}
-function apCardHtml(r, live, cls, label, qHtml, review) {
-  return `<div class="ap-card ${cls}">
-    <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap"><b>${esc(r.company || "")} ${r.company ? "—" : ""} ${esc(r.title || r.url.slice(0, 60))}</b>
-      <span class="chip ${r.status === "needs_input" ? "ai" : r.status === "ready" || r.status === "submitted" ? "profile" : r.status === "failed" ? "you" : ""}">${label}</span>
-      <span style="flex:1"></span>${live ? `<button class="btn ghost" data-apstop="${r.id}">Stop</button>` : ""}
-      ${r.job_id ? `<a href="#" data-jump="${esc(r.job_id)}" style="font-size:12.5px;color:var(--accent)">open job</a>` : ""}</div>
-    <div style="color:var(--ink-2);margin:4px 0 2px">${esc(r.message || "")}</div>
-    ${qHtml}${review}</div>`;
 }
 async function renderAutopilot() {
   if (S.view !== "autopilot") return;
@@ -1065,28 +1165,28 @@ async function renderAutopilot() {
   const need = live.filter((r) => r.status === "needs_input"), ready = live.filter((r) => r.status === "ready"), busy = live.filter((r) => !["needs_input", "ready"].includes(r.status));
   const done = runs.filter((r) => !AP_LIVE.includes(r.status));
   const group = (title, list, note) => list.length ? `<h3 style="margin:22px 0 8px">${title} <span style="color:var(--ink-3);font-weight:400;font-size:13px">${list.length}</span></h3>${note ? `<p class="lead" style="margin:-4px 0 10px">${note}</p>` : ""}${list.map(apRunCard).join("")}` : "";
-  const n = (S.prefsData && S.prefsData.prefs.autopilot_batch) ?? 10;
-  $("#list").innerHTML = `<div class="page"><h2>Autopilot</h2>
-    <p class="lead">Press <kbd>f</kbd> on a job, or let it prepare your top ${n || 10} every morning after the crawl. Jobs open as <b>tabs in one Chrome window</b>, filled from your profile and resume;
+  const n = esc(batchN());
+  paint($("#list"), `<div class="page"><h2>Autopilot</h2>
+    <p class="lead">Press <kbd>f</kbd> on a job, or let it prepare your top ${n} every morning after the crawl. Jobs open as <b>tabs in one Chrome window</b>, filled from your profile and resume;
       what it can't answer shows up here. <b>You review each tab in Chrome and click Submit yourself</b> — Autopilot never does. An answer you give once is reused on the other tabs and next time.
       Sites that need an account (Workday, Infosys…) aren't batched: sign in once and use <kbd>f</kbd> on those.</p>
-    <div style="display:flex;gap:8px;align-items:center;margin:0 0 4px;flex-wrap:wrap"><button class="btn primary" id="apBatch">Prepare my top ${n || 10} now</button>
+    <div style="display:flex;gap:8px;align-items:center;margin:0 0 4px;flex-wrap:wrap"><button class="btn primary" id="apBatch">Prepare my top ${n} now</button>
       <span style="color:var(--ink-3);font-size:12.5px">Best-ranked inbox jobs on one-page forms (Greenhouse / Lever / Ashby). They move to Saved. Change the daily number in Preferences.</span></div>
     ${group("Needs your answers", need)}${group("Ready to review", ready, "The form is filled in its Chrome tab. Check it there, tick any consent box, then click Submit.")}${group("Working", busy)}${group("Finished", done.slice(0, 12))}
-    ${runs.length ? "" : `<div style="color:var(--ink-3);margin-top:16px">No runs yet. Select a job and press <kbd>f</kbd>.</div>`}</div>`;
-  if (live.length) pollAutopilot();
+    ${runs.length ? "" : `<div style="color:var(--ink-3);margin-top:16px">No runs yet. Select a job and press <kbd>f</kbd>.</div>`}</div>`);
+  apSig.list = apListSig();
 }
 
 // ------------------------------------------------------------------ preferences page
 const IMP_LABEL = { 0: "Off", 1: "Nice", 2: "Good", 3: "Key" };
 const ROLE_LABEL = { 0: "Avoid", 1: "OK", 2: "Good", 3: "Target" };
 const clone = (o) => JSON.parse(JSON.stringify(o));
-function derive(y) {   // mirrors derive() in assist/prefs.py
+function derive(y, staffYears) {   // mirrors derive() in assist/prefs.py
   y = Number(y) || 0; const e = Math.ceil(y);
-  return { eligible: e, stretch: e + 1, level2: y >= 2.5, senior: y >= 5, staff: y >= 8, entry: y < 3 };
+  return { eligible: e, stretch: e + 1, level2: y >= 2.5, senior: y >= 5, staff: y >= (Number(staffYears) || 8), entry: y < 3 };
 }
-function derivedHtml(y) {
-  const d = derive(y), yn = (ok) => ok ? `<b class="ok">shown</b>` : `<b class="no">filtered out</b>`;
+function derivedHtml(y, staff) {
+  const d = derive(y, staff), yn = (ok) => ok ? `<b class="ok">shown</b>` : `<b class="no">filtered out</b>`;
   return `Jobs asking ≤ <b>${d.eligible}</b> yrs are <b>eligible</b>; <b>${d.stretch}</b> yrs go to <b>Stretch</b>; ${d.stretch + 1}+ yrs are filtered out.<br>
     Level II titles (SDE-2, Engineer 2, “Intermediate”): ${yn(d.level2)} · “Senior”: ${yn(d.senior)} · Staff / Principal / Lead: ${yn(d.staff)} ·
     Management titles: <b class="no">filtered out</b> (IC roles only) · Entry-level titles: ${d.entry ? `<b class="ok">ranked high</b>` : "ranked low"}`;
@@ -1095,12 +1195,14 @@ const cityState = (k) => S.draft.cities.includes(k) ? "pref" : S.draft.excluded_
 const prefsDirty = () => JSON.stringify(S.draft) !== JSON.stringify(S.saved);
 
 function renderCriteria() {
-  const el = $("#criteria"); const d = S.prefsData; if (!el || !d) return;
-  const p = d.prefs, dv = derive(p.years), label = (k) => d.cities.find((c) => c.key === k)?.label || k;
-  const key = Object.entries(p.skills).filter(([, i]) => i === 3).map(([n]) => n);
-  el.innerHTML = `<b>Level</b> — ${p.years} yrs: JD asks ≤ ${dv.eligible} → eligible, ${dv.stretch} → stretch.<br>
-    <b>Where</b> — ${p.cities.map(label).join(", ") || "any India city"}${p.only_preferred_cities ? " only" : " + other India cities"}${p.remote_global ? ", worldwide remote" : ""}${p.excluded_cities.length ? "; not " + p.excluded_cities.map(label).join(", ") : ""}.<br>
-    <b>Roles</b> — ${(d.roles || []).filter((r) => p.roles[r.key] === 3).map((r) => r.label).join(", ") || "none targeted"}${(d.roles || []).some((r) => p.roles[r.key] === 0) ? "; avoiding " + d.roles.filter((r) => p.roles[r.key] === 0).map((r) => r.label).join(", ") : ""}.<br>
+  const el = $("#criteria"); const d = S.prefsData; if (!el || !d || !d.prefs) return;   // prefs load after the first paint
+  const p = d.prefs, dv = derive(p.years, p.staff), cities = d.cities || [], roles = d.roles || [];
+  const label = (k) => esc((cities.find((c) => c.key === k) || {}).label || k);
+  const pc = p.cities || [], ex = p.excluded_cities || [], pr = p.roles || {};
+  const key = Object.entries(p.skills || {}).filter(([, i]) => i === 3).map(([n]) => esc(n));
+  el.innerHTML = `<b>Level</b> — ${esc(p.years)} yrs: JD asks ≤ ${dv.eligible} → eligible, ${dv.stretch} → stretch.<br>
+    <b>Where</b> — ${pc.map(label).join(", ") || "any India city"}${p.only_preferred_cities ? " only" : " + other India cities"}${p.remote_global ? ", worldwide remote" : ""}${ex.length ? "; not " + ex.map(label).join(", ") : ""}.<br>
+    <b>Roles</b> — ${roles.filter((r) => pr[r.key] === 3).map((r) => esc(r.label)).join(", ") || "none targeted"}${roles.some((r) => pr[r.key] === 0) ? "; avoiding " + roles.filter((r) => pr[r.key] === 0).map((r) => esc(r.label)).join(", ") : ""}.<br>
     <b>Key skills</b> — ${key.join(", ") || "none set"}.<br><a href="#" data-view="prefs" style="color:var(--accent)">Edit preferences →</a>`;
 }
 
@@ -1108,8 +1210,8 @@ function resumeBoxHtml(r) {
   if (!r.found) return `<div class="resumebox quiet"><b>Resume not found.</b> Set RESUME_PATH in .env and I'll read it for suggestions.</div>`;
   const y = r.years, parts = [];
   parts.push(r.years_differs
-    ? `Experience: your resume shows <b>${y.full_time} yrs</b> full-time${y.with_internships > y.full_time ? ` (${y.with_internships} with internships)` : ""}; your setting is <b>${S.draft.years}</b>. <button class="btn" data-resume="years">Use ${y.full_time}</button>`
-    : `Experience: your resume shows ${y.full_time} yrs full-time, which matches your setting.`);
+    ? `Experience: your resume shows <b>${esc(y.full_time)} yrs</b> full-time${y.with_internships > y.full_time ? ` (${esc(y.with_internships)} with internships)` : ""}; your setting is <b>${esc(S.draft.years)}</b>. <button class="btn" data-resume="years">Use ${esc(y.full_time)}</button>`
+    : `Experience: your resume shows ${esc(y.full_time)} yrs full-time, which matches your setting.`);
   const add = r.skills_to_add.filter((x) => !(x in S.draft.skills));
   if (add.length) parts.push(`On your resume but not in your skills: ${add.map((x) => `<span class="chip" data-addskill="${esc(x)}">+ ${esc(x)}</span>`).join(" ")}<button class="btn" data-resume="skills">Add all</button>`);
   const cd = Object.entries(r.contact_diff);
@@ -1124,7 +1226,7 @@ function resumeBoxHtml(r) {
 function rolesHtml() {
   return S.prefsData.roles.map((r) => { const imp = S.draft.roles[r.key];
     return `<div class="skillrow"><div>${esc(r.label)} <span style="color:var(--ink-3);font-size:12px">${esc(r.hint)}</span></div>
-      <div class="imp">${[0, 1, 2, 3].map((i) => `<button data-role="${r.key}" data-imp="${i}" class="${imp === i ? "on" : ""}">${ROLE_LABEL[i]}</button>`).join("")}</div></div>`; }).join("");
+      <div class="imp">${[0, 1, 2, 3].map((i) => `<button data-role="${esc(r.key)}" data-imp="${i}" class="${imp === i ? "on" : ""}">${ROLE_LABEL[i]}</button>`).join("")}</div></div>`; }).join("");
 }
 
 function skillsHtml() {
@@ -1142,13 +1244,13 @@ function skillsHtml() {
 function paintPrefs() {
   const y = $("#list").scrollTop, d = S.prefsData, p = S.draft;
   const chips = d.cities.map((c) => { const st = cityState(c.key);
-    return `<span class="chip ${st}" data-city2="${c.key}">${st === "pref" ? "✓ " : st === "excl" ? "✕ " : ""}${esc(c.label)}</span>`; }).join(" ");
+    return `<span class="chip ${st}" data-city2="${esc(c.key)}">${st === "pref" ? "✓ " : st === "excl" ? "✕ " : ""}${esc(c.label)}</span>`; }).join(" ");
   $("#list").innerHTML = `<div class="page"><h2>Preferences</h2>
     <p class="lead">What counts as a good job for you. Saving re-ranks every job immediately; your Saved / Applied / notes are never touched.</p>
     ${resumeBoxHtml(d.resume)}
     <div class="sec2"><h3>Experience</h3><p class="hint">Years of full-time experience. Everything about level follows from this one number.</p>
-      <input class="numin" id="pfYears" type="number" min="0" max="15" step="0.1" value="${p.years}"> <span style="color:var(--ink-3)">years</span>
-      <div class="derived" id="pfDerived">${derivedHtml(p.years)}</div></div>
+      <input class="numin" id="pfYears" type="number" min="0" max="15" step="0.1" value="${esc(p.years)}"> <span style="color:var(--ink-3)">years</span>
+      <div class="derived" id="pfDerived">${derivedHtml(p.years, p.staff)}</div></div>
     <div class="sec2"><h3>Where</h3><p class="hint">Click a city to cycle: <b style="color:var(--good)">✓ preferred</b> → <b style="color:var(--bad)">✕ excluded</b> → off. Preferred cities rank higher. A job located <i>only</i> in an excluded city is filtered out.</p>
       <div class="chips" style="padding:0 0 10px">${chips}</div>
       <div class="checks"><label><input type="checkbox" id="pfRemote" ${p.remote_global ? "checked" : ""}> Include remote roles that explicitly hire worldwide / APAC</label>
@@ -1156,10 +1258,10 @@ function paintPrefs() {
     <div class="sec2"><h3>Roles</h3><p class="hint">What kind of engineer you want to be, judged from the job <i>title</i>. <b>Target</b> roles rank highest, <b>Avoid</b> roles are filtered out (see them under “Filtered out”).</p>${rolesHtml()}</div>
     <div class="sec2"><h3>Skills</h3><p class="hint"><b>Key</b> skills count most and are listed as “missing” on jobs that lack them. A job's stack score comes from which of these its description mentions.</p>${skillsHtml()}</div>
     <div class="sec2"><h3>Autopilot</h3><p class="hint">Each morning, right after the crawl, Autopilot opens your best new jobs as tabs in one Chrome window and fills the forms, so they're ready when you sit down. It never submits. 0 turns it off.</p>
-      Prepare the top <input class="numin" id="pfBatch" type="number" min="0" max="25" step="1" value="${p.autopilot_batch ?? 10}"> jobs a day</div>
+      Prepare the top <input class="numin" id="pfBatch" type="number" min="0" max="25" step="1" value="${esc(p.autopilot_batch ?? 10)}"> jobs a day</div>
     <div class="sec2"><h3>Title keywords</h3><p class="hint">Optional. Comma-separated words.</p>
-      <label style="display:block;font-size:12.5px;color:var(--ink-2);font-weight:500;margin-bottom:10px">Filter out titles containing<input class="txt" id="pfAvoid" value="${esc(p.avoid_title.join(", "))}" placeholder="e.g. frontend, android, QA"></label>
-      <label style="display:block;font-size:12.5px;color:var(--ink-2);font-weight:500">Rank higher when the title contains<input class="txt" id="pfBoost" value="${esc(p.boost_title.join(", "))}" placeholder="e.g. platform, infrastructure, SRE"></label></div>
+      <label style="display:block;font-size:12.5px;color:var(--ink-2);font-weight:500;margin-bottom:10px">Filter out titles containing<input class="txt" id="pfAvoid" value="${esc((p.avoid_title || []).join(", "))}" placeholder="e.g. frontend, android, QA"></label>
+      <label style="display:block;font-size:12.5px;color:var(--ink-2);font-weight:500">Rank higher when the title contains<input class="txt" id="pfBoost" value="${esc((p.boost_title || []).join(", "))}" placeholder="e.g. platform, infrastructure, SRE"></label></div>
     <div class="savebar"><button class="btn primary" id="pfSave">Save & re-rank</button><button class="btn" id="pfReset">Reset to defaults</button>
       <span id="pfStatus" style="color:var(--ink-3);font-size:12.5px">${prefsDirty() ? "Unsaved changes" : "Nothing changed"}</span></div></div>`;
   $("#list").scrollTop = y;
@@ -1169,10 +1271,13 @@ async function renderPrefs() {
   $("#list").innerHTML = `<div class="page"><h2>Preferences</h2><p class="lead">Loading…</p></div>`;
   let fresh;
   try { fresh = await api("/api/prefs"); } catch (e) { $("#list").innerHTML = `<div class="page"><h2>Preferences</h2><p class="lead">${esc(e.message)}</p></div>`; return; }
+  if (!fresh || !fresh.prefs) { $("#list").innerHTML = `<div class="page"><h2>Preferences</h2><p class="lead">Couldn't load your preferences.</p></div>`; return; }
+  fresh.resume = fresh.resume || { found: false }; fresh.cities = fresh.cities || []; fresh.roles = fresh.roles || []; fresh.library = fresh.library || [];
   S.prefsData = fresh;
   if (S.view !== "prefs") return;
   S.saved = clone(S.prefsData.prefs); S.draft = clone(S.prefsData.prefs);
-  S.resumeChanged = S.prefsData.resume.found && S.prefsData.resume.changed;
+  for (const d of [S.saved, S.draft]) { d.skills = d.skills || {}; d.roles = d.roles || {}; d.cities = d.cities || []; d.excluded_cities = d.excluded_cities || []; }
+  S.resumeChanged = !!(S.prefsData.resume && S.prefsData.resume.found && S.prefsData.resume.changed);
   renderNav(); renderCriteria(); paintPrefs();
 }
 
@@ -1189,41 +1294,10 @@ async function savePrefs(prefs, { resumeSeen = true, undoTo = null } = {}) {
   } catch (e) { toast(e.message); if (btn) { btn.disabled = false; btn.textContent = "Save & re-rank"; } }
 }
 
-document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-role],[data-skill],[data-city2],[data-addskill],[data-resume],#pfSave,#pfReset,#pfAddSkill");
-  if (!t || S.view !== "prefs" || !S.draft) return;
-  if (t.dataset.role) { S.draft.roles[t.dataset.role] = +t.dataset.imp; return paintPrefs(); }
-  if (t.dataset.skill) { const i = +t.dataset.imp; i ? (S.draft.skills[t.dataset.skill] = i) : delete S.draft.skills[t.dataset.skill]; return paintPrefs(); }
-  if (t.dataset.city2) {
-    const k = t.dataset.city2, st = cityState(k);
-    S.draft.cities = S.draft.cities.filter((c) => c !== k); S.draft.excluded_cities = S.draft.excluded_cities.filter((c) => c !== k);
-    if (st === "off") S.draft.cities.push(k); else if (st === "pref") S.draft.excluded_cities.push(k);
-    return paintPrefs();
-  }
-  if (t.dataset.addskill) { S.draft.skills[t.dataset.addskill] = 2; return paintPrefs(); }
-  if (t.id === "pfAddSkill") { const v = $("#pfNewSkill").value.trim(); if (v) S.draft.skills[v.slice(0, 40)] = 2; return paintPrefs(); }
-  if (t.dataset.resume) {
-    const r = S.prefsData.resume, what = t.dataset.resume;
-    if (what === "years") S.draft.years = r.years.full_time;
-    if (what === "skills") r.skills_to_add.forEach((x) => { if (!(x in S.draft.skills)) S.draft.skills[x] = 2; });
-    if (what === "contact") {
-      const values = Object.fromEntries(Object.entries(r.contact_diff).map(([k, v]) => [k, v.detected]));
-      await api("/api/profile", { values }); toast("Profile updated from your resume."); return renderPrefs();
-    }
-    if (what === "seen") { await api("/api/resume/seen", {}); toast("Marked as reviewed."); return renderPrefs(); }
-    return paintPrefs();
-  }
-  if (t.id === "pfSave") return savePrefs(S.draft);
-  if (t.id === "pfReset") { if (!confirm("Reset all preferences to the defaults and re-rank?")) return;
-    const before = S.saved; $("#pfSave").disabled = true;
-    try { const r = await api("/api/prefs/reset", {}); await Promise.all([loadJobs(), loadRejected(), loadGoal()]); S.detail.clear();
-      toast(`Reset · Inbox ${r.before.inbox} → ${r.after.inbox}`, () => savePrefs(before, { resumeSeen: false, undoTo: false })); await renderPrefs(); }
-    catch (err) { toast(err.message); $("#pfSave").disabled = false; } }
-});
 document.addEventListener("input", (e) => {
   if (e.target.id !== "pfYears" || !S.draft) return;
   S.draft.years = parseFloat(e.target.value) || 0;
-  $("#pfDerived").innerHTML = derivedHtml(S.draft.years);
+  $("#pfDerived").innerHTML = derivedHtml(S.draft.years, S.draft.staff);
   $("#pfStatus").textContent = prefsDirty() ? "Unsaved changes" : "Nothing changed";
 });
 document.addEventListener("change", (e) => {
@@ -1239,51 +1313,95 @@ document.addEventListener("change", (e) => {
 });
 
 // ------------------------------------------------------------------ events
-document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-view],[data-city],[data-co],[data-gate],[data-sort],[data-act],[data-jump],[data-forget],.row,#backBtn,#notYet,#healthPill,#goalPill,#crawlBtn,#menuBtn,#toastUndo,#prepBtn,#refBtn,#profSave,#apBtn,#apPill,#apBatch,#mailConnect,#mailCheck,#mailDisc,[data-mailst],[data-apq],[data-apskip],[data-apstop],[data-apopt],[data-apfocus]");
-  if (!t) { if (e.target.id === "scrim") closeModal(); return; }
-  if (t.dataset.view) return setView(t.dataset.view);
-  if (t.dataset.jump) { e.preventDefault(); await setView("applied"); return select(t.dataset.jump, true); }
-  if (t.dataset.forget) { await api("/api/answers/delete", { qnorm: t.dataset.forget }); toast("Forgotten."); return renderProfile(); }
-  if (t.id === "prepBtn") return prepare();
-  if (t.id === "apBtn") return autopilotStart();
-  if (t.id === "apPill") return setView("today");
-  if (t.id === "mailConnect") {
+// Every button/link is one entry: selector -> handler(el, event). The selector list for closest() is built from the keys, and the
+// first matching key (in order) handles the click. To add a button, add an entry.
+const inPrefs = (fn) => (t, e) => (S.view === "prefs" && S.draft ? fn(t, e) : undefined);
+const CLICK = {
+  "[data-closemodal]": () => closeModal(),
+  "[data-view]": (t) => setView(t.dataset.view),
+  "[data-jump]": (t, e) => { e.preventDefault(); return openJob(t.dataset.jump); },
+  "[data-forget]": async (t) => { await api("/api/answers/delete", { qnorm: t.dataset.forget }); toast("Forgotten."); return renderProfile(); },
+  "#prepBtn": () => prepare(),
+  "#apBtn": () => autopilotStart(),
+  "#apPill": () => setView("today"),
+  "#mailConnect": async (t) => {
     t.disabled = true; t.textContent = "Connecting…";
     try { await api("/api/mail/connect", { user: $("#mailUser").value, app_password: $("#mailPw").value }); toast("Gmail connected. Looking back 30 days…"); setTimeout(() => S.view === "mail" && renderMail(), 8000); }
     catch (err) { toast(err.message); }
     return renderMail();
-  }
-  if (t.id === "mailCheck") { t.disabled = true; t.textContent = "Checking…"; try { const r = await api("/api/mail/check", {}); toast(`${r.new || 0} new application email(s).`); } catch (err) { toast(err.message); } return renderMail(); }
-  if (t.id === "mailDisc") { await api("/api/mail/disconnect", {}); toast("Gmail disconnected. Also revoke the app password in your Google account."); return renderMail(); }
-  if (t.dataset.mailst) { const [id, st] = t.dataset.mailst.split("|"); await setStatus(id, st); return S.view === "mail" ? renderMail() : renderDetail(true); }
-  if (t.dataset.apfocus) return apFocus(t.dataset.apfocus);
-  if (t.id === "apBatch") { t.disabled = true; t.textContent = "Queuing…"; try { const r = await api("/api/autopilot/batch", { n: (S.prefsData && S.prefsData.prefs.autopilot_batch) || 10 }); toast(r.queued.length ? `Autopilot is opening ${r.queued.length} applications in Chrome…` : "No new eligible jobs on supported forms."); await loadJobs(); } catch (e) { toast(e.message); } return pollAutopilot(true); }
-  if (t.dataset.apq) { const inp = document.querySelector(`input[data-apinput="${t.dataset.apq}"]`); const v = inp && inp.value.trim(); if (!v) return toast("Type an answer first."); return apAnswer(t.dataset.apq, v); }
-  if (t.dataset.apopt !== undefined) return apAnswer(t.dataset.apid, t.dataset.apopt);
-  if (t.dataset.apskip) return apAnswer(t.dataset.apskip, null, true);
-  if (t.dataset.apstop) { await api("/api/autopilot/stop", { run: +t.dataset.apstop }); toast("Autopilot stopped."); return pollAutopilot(); }
-  if (t.id === "refBtn") return referral();
-  if (t.id === "goalPill") return setView("insights");
-  if (t.id === "profSave") {
-    const values = Object.fromEntries(new FormData($("#profForm")).entries());
-    await api("/api/profile", { values }); toast("Profile saved."); return renderProfile();
-  }
-  if (t.dataset.city !== undefined) { S.city = S.city === t.dataset.city ? "" : t.dataset.city; return render(); }
-  if (t.dataset.co !== undefined) { S.companies.has(t.dataset.co) ? S.companies.delete(t.dataset.co) : S.companies.add(t.dataset.co); return render(); }
-  if (t.dataset.gate !== undefined) { S.rejGate = t.dataset.gate; await loadRejected(); return render(); }
-  if (t.dataset.sort) { S.sort = t.dataset.sort; document.querySelectorAll("#sortSeg button").forEach((b) => b.classList.toggle("on", b === t)); store.set("sort", S.sort); return renderList(); }
-  if (t.dataset.act) return setStatus(S.sel, t.dataset.act);
-  if (t.classList.contains("row")) return select(t.dataset.id);
-  if (t.id === "applyLink") return;
-  if (t.id === "backBtn") { S.sel = null; return renderDetail(); }
-  if (t.id === "notYet") return $("#applyBar").classList.remove("show");
-  if (t.id === "healthPill") return showSources();
-  if (t.id === "crawlBtn") return startCrawl();
-  if (t.id === "menuBtn") return $("#side").classList.toggle("open");
-  if (t.id === "toastUndo") { $("#toast").classList.remove("show"); const u = S.undo; S.undo = null; if (u) u(); }
+  },
+  "#mailCheck": async (t) => { t.disabled = true; t.textContent = "Checking…"; try { const r = await api("/api/mail/check", {}); toast(`${r.new || 0} new application email(s).`); } catch (err) { toast(err.message); } return renderMail(); },
+  "#mailDisc": async () => { await api("/api/mail/disconnect", {}); toast("Gmail disconnected. Also revoke the app password in your Google account."); return renderMail(); },
+  "[data-mailst]": async (t) => { const [id, st] = t.dataset.mailst.split("|"); await setStatus(id, st); return S.view === "mail" ? renderMail() : renderDetail(true); },
+  "[data-apfocus]": (t) => apFocus(t.dataset.apfocus),
+  "#apBatch": (t) => apBatch(t),
+  "[data-apq]": (t) => { const inp = document.querySelector(`input[data-apinput="${CSS.escape(t.dataset.apq)}"]`); const v = inp && inp.value.trim(); if (!v) return toast("Type an answer first."); return apAnswer(t.dataset.apq, v); },
+  "[data-apopt]": (t) => apAnswer(t.dataset.apid, t.dataset.apopt),
+  "[data-apskip]": (t) => apAnswer(t.dataset.apskip, null, true),
+  "[data-apstop]": (t) => apStop(t.dataset.apstop),
+  "#refBtn": () => referral(),
+  "#goalPill": () => setView("insights"),
+  "#profSave": async () => { const values = Object.fromEntries(new FormData($("#profForm")).entries()); await api("/api/profile", { values }); toast("Profile saved."); return renderProfile(); },
+  "[data-city]": (t) => { S.city = S.city === t.dataset.city ? "" : t.dataset.city; return render(); },
+  "[data-co]": (t) => { S.companies.has(t.dataset.co) ? S.companies.delete(t.dataset.co) : S.companies.add(t.dataset.co); return render(); },
+  "[data-gate]": async (t) => { S.rejGate = t.dataset.gate; await loadRejected(); return render(); },
+  "[data-sort]": (t) => { S.sort = t.dataset.sort; document.querySelectorAll("#sortSeg button").forEach((b) => b.classList.toggle("on", b === t)); store.set("sort", S.sort); return renderList(); },
+  "[data-act]": (t) => setStatus(S.sel, t.dataset.act),
+  ".row": (t) => select(t.dataset.id),
+  "#applyLink[href]": () => { setTimeout(() => { const b = $("#applyBar"); const j = S.byId.get(S.sel); if (b && (!j || j.status !== "applied")) b.classList.add("show"); }, 50); },
+  "#backBtn": () => { S.sel = null; return renderDetail(); },
+  "#notYet": () => $("#applyBar").classList.remove("show"),
+  "#healthPill": () => showSources(),
+  "#crawlBtn": () => startCrawl(),
+  "#menuBtn": () => $("#side").classList.toggle("open"),
+  "#toastUndo": () => { $("#toast").classList.remove("show"); const u = S.undo; S.undo = null; if (u) u(); },
+  // Preferences page (only while it is showing)
+  "[data-role]": inPrefs((t) => { S.draft.roles[t.dataset.role] = +t.dataset.imp; return paintPrefs(); }),
+  "[data-skill]": inPrefs((t) => { const i = +t.dataset.imp; i ? (S.draft.skills[t.dataset.skill] = i) : delete S.draft.skills[t.dataset.skill]; return paintPrefs(); }),
+  "[data-city2]": inPrefs((t) => {
+    const k = t.dataset.city2, st = cityState(k);
+    S.draft.cities = S.draft.cities.filter((c) => c !== k); S.draft.excluded_cities = S.draft.excluded_cities.filter((c) => c !== k);
+    if (st === "off") S.draft.cities.push(k); else if (st === "pref") S.draft.excluded_cities.push(k);
+    return paintPrefs();
+  }),
+  "[data-addskill]": inPrefs((t) => { S.draft.skills[t.dataset.addskill] = 2; return paintPrefs(); }),
+  "#pfAddSkill": inPrefs(() => { const v = $("#pfNewSkill").value.trim(); if (v) S.draft.skills[v.slice(0, 40)] = 2; return paintPrefs(); }),
+  "[data-resume]": inPrefs(async (t) => {
+    const r = S.prefsData.resume, what = t.dataset.resume;
+    if (what === "years") S.draft.years = r.years.full_time;
+    if (what === "skills") r.skills_to_add.forEach((x) => { if (!(x in S.draft.skills)) S.draft.skills[x] = 2; });
+    if (what === "contact") {
+      const values = Object.fromEntries(Object.entries(r.contact_diff).map(([k, v]) => [k, v.detected]));
+      await api("/api/profile", { values }); toast("Profile updated from your resume."); return renderPrefs();
+    }
+    if (what === "seen") { await api("/api/resume/seen", {}); toast("Marked as reviewed."); return renderPrefs(); }
+    return paintPrefs();
+  }),
+  "#pfSave": inPrefs(() => savePrefs(S.draft)),
+  "#pfReset": inPrefs(async () => {
+    if (!confirm("Reset all preferences to the defaults and re-rank?")) return;
+    const before = S.saved; $("#pfSave").disabled = true;
+    try { const r = await api("/api/prefs/reset", {}); await Promise.all([loadJobs(), loadRejected(), loadGoal()]); S.detail.clear();
+      toast(`Reset · Inbox ${r.before.inbox} → ${r.after.inbox}`, () => savePrefs(before, { resumeSeen: false, undoTo: false })); await renderPrefs(); }
+    catch (err) { toast(err.message); $("#pfSave").disabled = false; }
+  }),
+};
+const CLICK_SEL = Object.keys(CLICK).join(",");
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest(CLICK_SEL);
+  if (!t) { if (e.target.id === "scrim") closeModal(); return; }
+  const key = Object.keys(CLICK).find((k) => t.matches(k));
+  try { await CLICK[key](t, e); } catch (err) { toast(err.message || "Something went wrong."); }
 });
-document.addEventListener("click", (e) => { if (e.target.closest("#applyLink")) setTimeout(() => { const b = $("#applyBar"); const j = S.byId.get(S.sel); if (b && (!j || j.status !== "applied")) b.classList.add("show"); }, 50); });
+// No form on this page should ever submit (a GET would put field values in the URL and reload).
+document.addEventListener("submit", (e) => e.preventDefault());
+// Enter in an Autopilot answer box presses its Answer button.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing || !e.target.matches || !e.target.matches("[data-apinput]")) return;
+  e.preventDefault();
+  const btn = e.target.closest(".ap-opts") && e.target.closest(".ap-opts").querySelector("[data-apq]");
+  if (btn) btn.click();
+});
 document.addEventListener("focusout", async (e) => {
   if (e.target.id !== "notes" || !S.sel) return;
   const notes = e.target.value;
@@ -1301,16 +1419,19 @@ $("#q").addEventListener("input", (e) => {
 $("#freshOnly").addEventListener("change", (e) => { S.freshOnly = e.target.checked; render(); });
 $("#liveOnly").addEventListener("change", (e) => { S.liveOnly = e.target.checked; render(); });
 
+let crawlArmed = 0;
 document.addEventListener("keydown", (e) => {
-  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  const typing = isTyping();
+  const modalOpen = $("#scrim").classList.contains("show");
   if (e.key === "Escape") {
-    if ($("#scrim").classList.contains("show")) return closeModal();
+    if (modalOpen) return closeModal();
     if (typing) return document.activeElement.blur();
     if (S.sel && $("#detail").classList.contains("open") && innerWidth <= 1100) { S.sel = null; return renderDetail(); }
     return;
   }
-  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (modalOpen || typing || e.metaKey || e.ctrlKey || e.altKey) return;   // shortcuts act on the page behind a modal otherwise
   const k = e.key;
+  const onControl = !!(document.activeElement && document.activeElement.closest && document.activeElement.closest("button, a[href], summary"));
   const v = VIEWS.find((x) => x.key === k);
   if (v) { e.preventDefault(); return setView(v.id); }
   const acts = { s: "pending", a: "applied", x: "archived", u: "new", i: "interviewing" };
@@ -1318,11 +1439,15 @@ document.addEventListener("keydown", (e) => {
   if (k === "k" || k === "ArrowUp") { e.preventDefault(); return move(-1); }
   if (k === "/") { e.preventDefault(); return $("#q").focus(); }
   if (k === "?") return showHelp();
-  if (k === "c") return startCrawl();
+  if (k === "c") {
+    if (Date.now() - crawlArmed < 3000) { crawlArmed = 0; return startCrawl(); }
+    crawlArmed = Date.now(); return toast("Press c again to crawl all sources");
+  }
   if (k === "p" && S.sel) { e.preventDefault(); return prepare(); }
   if (k === "f" && S.sel) { e.preventDefault(); return autopilotStart(); }
   if (k === "v" && S.sel) { const r = apRunFor(S.sel); if (r && AP_LIVE.includes(r.status)) { e.preventDefault(); return apFocus(r.id); } return; }
   if (k === "r" && S.sel) { e.preventDefault(); return referral(); }
+  if (k === "Enter" && onControl) return;                                  // Enter on a focused button/link activates it
   if ((k === "o" || k === "Enter") && S.sel) { e.preventDefault(); return openApply(); }
   if (acts[k] && S.sel) { e.preventDefault(); return setStatus(S.sel, acts[k]); }
 });
@@ -1330,37 +1455,37 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("hashchange", async () => {
   const id = decodeURIComponent((location.hash.match(/#job=(.+)/) || [])[1] || "");
   if (!id || id === S.sel) return;
-  const j = S.byId.get(id);
-  if (j && !inView(j, S.view)) await setView(VIEWS.find((x) => inView(j, x.id))?.id || S.view);
+  const v = viewFor(id);
+  if (v !== S.view) await setView(v);
   select(id, true);
 });
 
 // ------------------------------------------------------------------ boot
 (async function boot() {
-  S.lastVisit = store.get("lastVisit", null);
+  // Local-time stamp of the previous visit. (Older versions stored UTC under "lastVisit": convert it once.)
+  S.lastVisit = store.get("lastVisitLocal", null);
+  if (!S.lastVisit) { const old = store.get("lastVisit", null), d = old && new Date(old + "Z"); if (d && !isNaN(d)) S.lastVisit = localStamp(d); }
   S.sort = store.get("sort", "match");
   document.querySelectorAll("#sortSeg button").forEach((b) => b.classList.toggle("on", b.dataset.sort === S.sort));
   // "New since last visit" compares against the previous session, not this one.
-  store.set("lastVisit", new Date().toISOString().slice(0, 19));
+  store.set("lastVisitLocal", localStamp());
   try {
     await Promise.all([loadJobs(), loadHealth(), loadRejected(), loadGoal()]);
-    api("/api/prefs").then((d) => { S.prefsData = d; S.resumeChanged = d.resume.found && d.resume.changed; renderNav(); renderCriteria(); }).catch(() => {});
+    api("/api/prefs").then((d) => { S.prefsData = d; S.resumeChanged = !!(d.resume && d.resume.found && d.resume.changed); renderNav(); renderCriteria(); })
+      .catch(() => { $("#criteria").textContent = "Couldn't load your filter. Open Preferences to retry."; });
   } catch (e) {
     $("#list").innerHTML = `<div class="empty"><h4>Can't reach the server.</h4>Run <code>python main.py serve</code> and reload.</div>`;
     return;
   }
-  try { S.ap = (await api("/api/autopilot")).runs; } catch { S.ap = []; }
-  const deep0 = (location.hash.match(/#job=(.+)/) || [])[1];
-  const v = !deep0 && apLive().length ? "today" : store.get("view", "inbox");
-  await setView(VIEWS.some((x) => x.id === v) ? v : "inbox");
+  await pollAutopilot();                      // S.ap, the pill and the poll timer: one request at boot
   const deep = decodeURIComponent((location.hash.match(/#job=(.+)/) || [])[1] || "");
-  if (deep) {
-    const j = S.byId.get(deep);
-    if (j && !inView(j, S.view)) { S.view = VIEWS.find((x) => inView(j, x.id))?.id || S.view; render(); }
-    select(deep, true);
-  }
+  let v = !deep && apLive().length ? "today" : store.get("view", "inbox");
+  if (!VIEWS.some((x) => x.id === v)) v = "inbox";
+  S.view = v;
+  if (deep) v = viewFor(deep);
+  await setView(v);
+  if (deep) select(deep, true);
   if (S.health && S.health.crawl.running) { pollCrawl.wasRunning = true; pollCrawl(); }
-  api("/api/autopilot").then((d) => { S.ap = d.runs; if (apActive()) pollAutopilot(); }).catch(() => {});
   api("/api/profile").then((d) => { S.profileVals = d.values; }).catch(() => {});
   loadMail().then(renderNav);
   setInterval(() => loadMail().then(renderNav), 120000);

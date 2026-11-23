@@ -25,11 +25,17 @@
   <label style="font-weight:400"><input type="checkbox" id="consent" required> I agree to the privacy policy and consent to processing of my data *</label>
   <p><button type="submit" id="submit">Submit application</button></p>
 </form>
+<p id="err" style="display:none;color:#b00">Please accept the privacy policy to continue.</p>
 <h2 id="done" style="display:none">Thanks — application received</h2>
 <script>
   window.realSubmits = 0;
   document.getElementById("app").addEventListener("submit", (e) => {
     e.preventDefault(); window.realSubmits++;
+    // ?strict: a site that rejects the submit (here: consent not ticked) and keeps the form on screen
+    if (location.search.includes("strict") && !document.getElementById("consent").checked) {
+      document.getElementById("err").style.display = "block"; return;
+    }
+    document.getElementById("err").style.display = "none";
     document.getElementById("done").style.display = "block";
   });
 </script>

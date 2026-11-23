@@ -16,6 +16,7 @@ import imaplib
 import sqlite3
 import logging
 import subprocess
+import threading
 from datetime import datetime, timedelta
 from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
@@ -80,6 +81,7 @@ def connect_account(user: str, app_password: str) -> None:
         raise ValueError(f"Could not reach Gmail: {e}")
     os.makedirs(os.path.dirname(CRED_FILE), mode=0o700, exist_ok=True)
     fd = os.open(CRED_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)                                   # an existing file keeps its old permissions otherwise
     with os.fdopen(fd, "w") as f:
         json.dump({"user": user, "app_password": pw}, f)
 
@@ -96,6 +98,10 @@ def _conn():
     conn.execute("""CREATE TABLE IF NOT EXISTS mail_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, msgid TEXT UNIQUE, uid INTEGER, job_id TEXT, company TEXT, kind TEXT,
         subject TEXT, sender TEXT, received_at TEXT, snippet TEXT, seen INTEGER DEFAULT 0, created_at TEXT)""")
+    try:
+        conn.execute("ALTER TABLE mail_events ADD COLUMN validity TEXT")      # the mailbox's UIDVALIDITY when the uid was read
+    except sqlite3.OperationalError:
+        pass
     conn.execute("CREATE TABLE IF NOT EXISTS mail_state (key TEXT PRIMARY KEY, value TEXT)")
     return conn
 
@@ -120,16 +126,18 @@ def mark_seen() -> int:
     """You looked at these on the Mail page: mark them seen here, and read + labelled "Sieve" in Gmail, so anything
     still unread in Gmail is something the board did not show you. Only these job emails are touched."""
     with _conn() as conn:
-        uids = [r["uid"] for r in conn.execute("SELECT uid FROM mail_events WHERE seen = 0 AND uid IS NOT NULL")]
-        validity = _state(conn, "uidvalidity")
+        rows = [(r["uid"], r["validity"]) for r in conn.execute("SELECT uid, validity FROM mail_events WHERE seen = 0 AND uid IS NOT NULL")]
         conn.execute("UPDATE mail_events SET seen = 1 WHERE seen = 0")
         conn.commit()
-    if uids and configured():
-        mark_read_in_gmail(uids, validity)
-    return len(uids)
+    if rows and configured():
+        mark_read_in_gmail(rows)
+    return len(rows)
 
 
-def mark_read_in_gmail(uids: List[int], validity: Optional[str]) -> bool:
+def mark_read_in_gmail(rows: List) -> bool:
+    """rows: (uid, uidvalidity-when-read). A uid is only touched while the mailbox still has that UIDVALIDITY:
+    after Gmail renumbers it, the same number can be someone else's mail."""
+    m = None
     try:
         cred = _creds()
         m = imaplib.IMAP4_SSL("imap.gmail.com", timeout=30)
@@ -137,18 +145,24 @@ def mark_read_in_gmail(uids: List[int], validity: Optional[str]) -> bool:
         m.select("INBOX")
         cur = m.response("UIDVALIDITY")[1][0]
         cur = cur.decode() if isinstance(cur, bytes) else str(cur)
-        if validity and cur != validity:          # Gmail renumbered the mailbox: these UIDs may now be other mail
-            logger.warning("UIDVALIDITY changed; not marking mail read")
-            m.logout()
+        uids = [u for u, v in rows if v == cur]
+        if len(uids) != len(rows):
+            logger.warning("UIDVALIDITY changed: skipped %d message(s)", len(rows) - len(uids))
+        if not uids:
             return False
         ids = ",".join(str(u) for u in uids)
         m.uid("STORE", ids, "+FLAGS", "(\\Seen)")
         m.uid("STORE", ids, "+X-GM-LABELS", "(Sieve)")
-        m.logout()
         return True
     except (imaplib.IMAP4.error, OSError, ValueError) as e:
         logger.warning("could not mark mail read in Gmail: %s", e)
         return False
+    finally:
+        if m is not None:
+            try:
+                m.logout()
+            except Exception:                                        # noqa: BLE001
+                pass
 
 
 def status() -> Dict:
@@ -219,75 +233,102 @@ def _match(companies, sender_name, sender_addr, subject, body) -> Optional[Dict]
     return None
 
 
+JOBISH = re.compile(r"\b(position|role|employment|salary|compensation|ctc|joining|candidate|application|onboarding)\b", re.I)
+
+
 def _kind(subject: str, body: str) -> str:
     text = f"{subject} {body[:4000]}"
     for kind, rx in KINDS:
         if re.search(rx, text, re.I):
+            if kind == "offer" and not JOBISH.search(text):
+                continue                  # "pleased to offer you 20% off" from a company you applied to is not an offer
             return kind
     return "update"
 
 
 # ------------------------------------------------------------------ sync
+_check_lock = threading.Lock()
+
+
 def check(notify: bool = True) -> Dict:
     """Fetch mail newer than the last check, store job-related ones. Returns counts."""
     if not configured():
         return {"configured": False}
+    if not _check_lock.acquire(blocking=False):
+        return {"configured": True, "busy": True}               # the 10-minute poll and a manual check never overlap
+    try:
+        return _check(notify)
+    finally:
+        _check_lock.release()
+
+
+def _check(notify: bool) -> Dict:
     cred = _creds()
     companies = _companies()
-    new_events = []
     with _conn() as conn:
-        try:
-            m = imaplib.IMAP4_SSL("imap.gmail.com", timeout=30)
-            m.login(cred["user"], cred["app_password"])
-            m.select("INBOX", readonly=True)                       # fetching never marks anything read (see mark_seen)
-            validity = m.response("UIDVALIDITY")[1][0]
-            validity = validity.decode() if isinstance(validity, bytes) else str(validity)
-            last_uid = int(_state(conn, "last_uid", 0) or 0) if _state(conn, "uidvalidity") == validity else 0
-            if last_uid:
-                typ, data = m.uid("SEARCH", None, f"UID {last_uid + 1}:*")
-            else:
-                since = (datetime.now() - timedelta(days=FIRST_SYNC_DAYS)).strftime("%d-%b-%Y")
-                typ, data = m.uid("SEARCH", None, f"SINCE {since}")
-            uids = [int(u) for u in (data[0] or b"").split() if int(u) > last_uid]
-            for uid in uids[-500:]:
-                typ, msgdata = m.uid("FETCH", str(uid), "(BODY.PEEK[]<0.80000>)")
-                raw = next((p[1] for p in msgdata if isinstance(p, tuple)), None)
-                if not raw:
-                    continue
-                msg = email.message_from_bytes(raw)
-                name, addr = parseaddr(_dec(msg.get("From")))
-                subject = _dec(msg.get("Subject"))
-                body = _body(msg)
-                c = _match(companies, name, addr, subject, body)
-                if not c:
-                    continue
-                try:
-                    when = parsedate_to_datetime(msg.get("Date")).astimezone().strftime("%Y-%m-%d %H:%M")
-                except Exception:                                    # noqa: BLE001
-                    when = datetime.now().strftime("%Y-%m-%d %H:%M")
-                ev = {"msgid": (msg.get("Message-ID") or f"uid-{uid}").strip(), "uid": uid, "job_id": c["job_id"],
-                      "company": c["company"], "kind": _kind(subject, body), "subject": subject[:300],
-                      "sender": f"{name} <{addr}>"[:200], "received_at": when, "snippet": body[:400]}
-                cur = conn.execute("INSERT OR IGNORE INTO mail_events (msgid, uid, job_id, company, kind, subject, sender, received_at, snippet, created_at) "
-                                   "VALUES (:msgid, :uid, :job_id, :company, :kind, :subject, :sender, :received_at, :snippet, datetime('now','localtime'))", ev)
-                if cur.rowcount:
-                    new_events.append(ev)
-            if uids:
-                _set_state(conn, "last_uid", max(uids))
-            _set_state(conn, "uidvalidity", validity)
-            _set_state(conn, "last_check", datetime.now().strftime("%Y-%m-%d %H:%M"))
-            _set_state(conn, "last_error", "")
-            conn.commit()
-            m.logout()
-        except (imaplib.IMAP4.error, OSError) as e:
+        saved_validity, last_saved = _state(conn, "uidvalidity"), int(_state(conn, "last_uid", 0) or 0)
+    new_events, uids, validity, m = [], [], "", None
+    try:                                  # the IMAP session holds no database lock: fetching can take minutes
+        m = imaplib.IMAP4_SSL("imap.gmail.com", timeout=30)
+        m.login(cred["user"], cred["app_password"])
+        m.select("INBOX", readonly=True)                       # fetching never marks anything read (see mark_seen)
+        validity = m.response("UIDVALIDITY")[1][0]
+        validity = validity.decode() if isinstance(validity, bytes) else str(validity)
+        last_uid = last_saved if saved_validity == validity else 0
+        if last_uid:
+            typ, data = m.uid("SEARCH", None, f"UID {last_uid + 1}:*")
+        else:
+            since = (datetime.now() - timedelta(days=FIRST_SYNC_DAYS)).strftime("%d-%b-%Y")
+            typ, data = m.uid("SEARCH", None, f"SINCE {since}")
+        uids = [int(u) for u in (data[0] or b"").split() if int(u) > last_uid]
+        for uid in uids[-500:]:
+            typ, msgdata = m.uid("FETCH", str(uid), "(BODY.PEEK[]<0.80000>)")
+            raw = next((p[1] for p in msgdata if isinstance(p, tuple)), None)
+            if not raw:
+                continue
+            msg = email.message_from_bytes(raw)
+            name, addr = parseaddr(_dec(msg.get("From")))
+            subject = _dec(msg.get("Subject"))
+            body = _body(msg)
+            c = _match(companies, name, addr, subject, body)
+            if not c:
+                continue
+            try:
+                when = parsedate_to_datetime(msg.get("Date")).astimezone().strftime("%Y-%m-%d %H:%M")
+            except Exception:                                    # noqa: BLE001
+                when = datetime.now().strftime("%Y-%m-%d %H:%M")
+            new_events.append({"msgid": (msg.get("Message-ID") or f"uid-{uid}").strip(), "uid": uid, "job_id": c["job_id"],
+                               "company": c["company"], "kind": _kind(subject, body), "subject": subject[:300],
+                               "sender": f"{name} <{addr}>"[:200], "received_at": when, "snippet": body[:400], "validity": validity})
+    except (imaplib.IMAP4.error, OSError) as e:
+        with _conn() as conn:
             _set_state(conn, "last_error", f"{type(e).__name__}: {e}"[:300])
             conn.commit()
-            logger.warning("Gmail check failed: %s", e)
-            return {"configured": True, "error": str(e)}
-    important = [e for e in new_events if e["kind"] in IMPORTANT or e["kind"] == "rejection"]
+        logger.warning("Gmail check failed: %s", e)
+        return {"configured": True, "error": str(e)}
+    finally:
+        if m is not None:
+            try:
+                m.logout()
+            except Exception:                                    # noqa: BLE001
+                pass
+    stored = []
+    with _conn() as conn:                 # one short write transaction
+        for ev in new_events:
+            cur = conn.execute("INSERT OR IGNORE INTO mail_events (msgid, uid, job_id, company, kind, subject, sender, received_at, snippet, validity, created_at) "
+                               "VALUES (:msgid, :uid, :job_id, :company, :kind, :subject, :sender, :received_at, :snippet, :validity, datetime('now','localtime'))", ev)
+            if cur.rowcount:
+                stored.append(ev)
+        if uids:
+            _set_state(conn, "last_uid", max(uids))
+        _set_state(conn, "uidvalidity", validity)
+        _set_state(conn, "last_check", datetime.now().strftime("%Y-%m-%d %H:%M"))
+        _set_state(conn, "last_error", "")
+        conn.commit()
+    important = [e for e in stored if e["kind"] in IMPORTANT or e["kind"] == "rejection"]
     if notify and important:
         _notify(important)
-    return {"configured": True, "scanned": len(uids), "new": len(new_events), "events": new_events}
+    return {"configured": True, "scanned": len(uids), "new": len(stored), "events": stored}
 
 
 def _notify(events):

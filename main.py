@@ -386,34 +386,37 @@ def dispatch(args):
         console.print(table)
 
     elif args.command == "profile":
-        from analyzer.resume_parser import ResumeParser
         from rich.console import Console
-        from rich.panel import Panel
         from rich.table import Table
+        from assist import prefs as P, resume_intel
         console = Console()
-        parser = ResumeParser()
-        prof = parser.get_candidate_profile()
-        
-        console.print(Panel(
-            f"[bold cyan]Candidate:[/bold cyan] {prof.get('name', 'Candidate')}\n"
-            f"[bold cyan]Experience Level:[/bold cyan] {prof.get('experience_level', '1 year 5 months')}\n"
-            f"[bold cyan]Resume Path:[/bold cyan] {parser.resume_path}\n"
-            f"[bold cyan]File Status:[/bold cyan] {'[green]Loaded & Active[/green]' if os.path.exists(parser.resume_path) else '[red]File Not Found[/red]'}\n"
-            f"[bold cyan]Remote Preference:[/bold cyan] Neutral (Offline / In-Office / Hybrid welcomed equally)",
-            title="👤 Candidate Profile & Capabilities",
-            border_style="bright_blue"
-        ))
-        
-        table = Table(title="Detected Core Stack & Target Roles", border_style="dim")
-        table.add_column("Category", style="yellow", width=22)
-        table.add_column("Details", style="white")
-        table.add_row("Resume Stack", ", ".join(prof.get("skills", [])))
-        table.add_row("Target Roles", ", ".join(prof.get("target_roles", [])[:8]) + "...")
-        table.add_row("Blocked Senior Roles", ", ".join(prof.get("blocked_senior_titles", [])[:8]) + "...")
-        table.add_row("Target Locations", ", ".join(prof.get("preferred_locations", [])))
-        if prof.get("excluded_locations"):
-            table.add_row("Excluded Locations", ", ".join(prof.get("excluded_locations", [])))
+        prefs = P.get_prefs()
+        d = P.derive(prefs["years"], prefs["staff"])
+        table = Table(title="Matching preferences (edit them on the board's Preferences page)", border_style="dim")
+        table.add_column("Setting", style="yellow", width=24)
+        table.add_column("Value", style="white")
+        table.add_row("Experience", f"{prefs['years']:g} yrs  (eligible up to {d['eligible_max']}, stretch {d['stretch_max']}, "
+                                    f"senior titles {'open' if d['allow_senior'] else 'closed'}, staff from {prefs['staff']:g} yrs)")
+        table.add_row("Preferred cities", ", ".join(P.CITIES[c][0] for c in prefs["cities"]) or "-")
+        table.add_row("Excluded cities", ", ".join(P.CITIES[c][0] for c in prefs["excluded_cities"]) or "-")
+        table.add_row("Only preferred cities", str(prefs["only_preferred_cities"]))
+        table.add_row("Remote worldwide", str(prefs["remote_global"]))
+        table.add_row("Roles (3=target, 0=avoid)", ", ".join(f"{P.ROLE_FAMILIES[k][0]}={v}" for k, v in prefs["roles"].items()))
+        for imp, name in ((3, "Key skills"), (2, "Good skills"), (1, "Nice-to-have skills")):
+            table.add_row(name, ", ".join(k for k, v in prefs["skills"].items() if v == imp) or "-")
+        table.add_row("Avoid in title", ", ".join(prefs["avoid_title"]) or "-")
+        table.add_row("Boost in title", ", ".join(prefs["boost_title"]) or "-")
         console.print(table)
+        res = resume_intel.status()
+        console.print("[bold cyan]Resume:[/bold cyan]")
+        if not res.get("found"):
+            console.print("  not found (put the PDF in the resumes folder or set RESUME_PATH in .env)")
+        else:
+            console.print(f"  file: {res['file']}  changed since last review: {res['changed']}")
+            console.print(f"  years detected: {res['years']}  (differs from preferences: {res['years_differs']})")
+            for k, v in res.items():
+                if k not in ("found", "file", "modified", "changed", "years", "years_differs"):
+                    console.print(f"  {k}: {v}")
 
     elif args.command == "companies":
         from rich.console import Console

@@ -1,4 +1,7 @@
 import os
+import re
+import html
+import json
 import logging
 from datetime import datetime
 from typing import List
@@ -7,10 +10,55 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.text import Text
 from models import Job, CrawlSummary
-from config import REPORTS_DIR
+from rich.markup import escape as rich_escape
+from config import REPORTS_DIR, COMPANIES, TOP_TIER_SCORE, HIGH_MATCH_SCORE
 
 logger = logging.getLogger(__name__)
 console = Console()
+
+def _h(x) -> str:
+    """HTML-escape scraped text (element content and double-quoted attributes)."""
+    return html.escape("" if x is None else str(x), quote=True)
+
+
+def _js(x) -> str:
+    """A value passed to JavaScript inside an onclick="..." attribute: JSON string literal, then attribute-escaped."""
+    return html.escape(json.dumps("" if x is None else str(x)), quote=True)
+
+
+def _url(u) -> str:
+    """Only http(s) links are clickable; a scraped `javascript:` URL becomes '#'."""
+    u = (u or "").strip()
+    return _h(u) if u.lower().startswith(("http://", "https://")) else "#"
+
+
+def _md(x) -> str:
+    return re.sub(r"([\[\]|])", r"\\\1", str(x or "")).replace("\n", " ")
+
+
+def min_years(job: Job):
+    """The posting's stated minimum years, or None when it does not say. Read from the score breakdown: the stored
+    job.min_experience column cannot tell 'unknown' from a default."""
+    v = (job.score_breakdown or {}).get("min_experience")
+    return float(v) if isinstance(v, (int, float)) else None
+
+
+def years_label(job: Job) -> str:
+    v = min_years(job)
+    return "not stated" if v is None else f"{v:g}+ yrs"
+
+
+def _target_years() -> str:
+    try:
+        from assist import prefs
+        return f"{prefs.get_prefs()['years']:g}"
+    except Exception:
+        return "1.5"
+
+
+def _company_count() -> int:
+    return len([c for c in COMPANIES if c.enabled])
+
 
 class DigestReporter:
     def __init__(self, output_dir: str = REPORTS_DIR):
@@ -27,13 +75,13 @@ class DigestReporter:
         lines = [
             f"# 🎯 Daily Curated Jobs Digest — {date_str}",
             "",
-            "> Automated intelligence crawl across 30 premier tech & infrastructure engineering companies.",
+            f"> Automated intelligence crawl across {_company_count()} tech & infrastructure engineering companies.",
             "",
             "## 📊 Executive Crawl Summary",
             f"- **Companies Monitored:** {summary.total_companies} ({summary.successful_companies} active, {summary.failed_companies} failed)",
             f"- **Total Opportunities Scanned:** {summary.total_jobs_scanned}",
             f"- **New Opportunities Discovered Today:** {summary.new_jobs_found}",
-            f"- **Curated High-Value Matches (Score ≥ 55):** {len(top_jobs)}",
+            f"- **Curated Matches (live, passed every filter):** {len(top_jobs)}",
             "",
             "---",
             ""
@@ -41,7 +89,7 @@ class DigestReporter:
 
         # Top Tier Section
         if top_tier:
-            lines.append("## 🏆 Top Tier Recommendations (Score ≥ 75)")
+            lines.append(f"## 🏆 Top Tier Recommendations (Score ≥ {TOP_TIER_SCORE:g})")
             lines.append("Highest priority roles matching core distributed systems, cloud architecture, and modern tech stacks.")
             lines.append("")
             for job in top_tier:
@@ -50,7 +98,7 @@ class DigestReporter:
 
         # High Match Section
         if high_tier:
-            lines.append("## ⚡ High-Value Engineering Roles (Score 65 - 74)")
+            lines.append(f"## ⚡ High-Value Engineering Roles (Score {HIGH_MATCH_SCORE:g} - {TOP_TIER_SCORE:g})")
             lines.append("Strong technical alignment and ownership scope.")
             lines.append("")
             for job in high_tier:
@@ -59,14 +107,14 @@ class DigestReporter:
 
         # Good Match Section
         if good_tier:
-            lines.append("## 🚀 Relevant Engineering Openings (Score 55 - 64)")
+            lines.append(f"## 🚀 Relevant Engineering Openings (Score below {HIGH_MATCH_SCORE:g})")
             lines.append("")
             lines.append("| Company | Title | Location | Seniority | Score | Link |")
             lines.append("| :--- | :--- | :--- | :--- | :---: | :--- |")
             for job in good_tier:
                 loc = job.location.split(",")[0] if job.location else "Global"
                 remote_tag = " (Remote)" if job.is_remote and "remote" not in loc.lower() else ""
-                lines.append(f"| **{job.company}** | {job.title} | {loc}{remote_tag} | {job.seniority or 'N/A'} | `{job.score}` | [Apply]({job.url}) |")
+                lines.append(f"| **{_md(job.company)}** | {_md(job.title)} | {_md(loc)}{remote_tag} | {_md(job.seniority or 'N/A')} | `{job.score}` | [Apply]({job.url}) |")
             lines.append("")
 
         with open(report_file, "w", encoding="utf-8") as f:
@@ -102,8 +150,8 @@ class DigestReporter:
         company_counts = Counter(job.company for job in top_jobs)
         sorted_companies = sorted(company_counts.items(), key=lambda x: (-x[1], x[0]))
 
-        company_options_html = "".join(f'<option value="{c}">{c} ({cnt})</option>' for c, cnt in sorted_companies)
-        company_pills_html = "".join(f'<button type="button" class="company-pill" data-company="{c}" onclick="selectCompany(\'{c}\')">{c} <span class="pill-count">{cnt}</span></button>' for c, cnt in sorted_companies)
+        company_options_html = "".join(f'<option value="{_h(c)}">{_h(c)} ({cnt})</option>' for c, cnt in sorted_companies)
+        company_pills_html = "".join(f'<button type="button" class="company-pill" data-company="{_h(c)}" onclick="selectCompany({_js(c)})">{_h(c)} <span class="pill-count">{cnt}</span></button>' for c, cnt in sorted_companies)
         
         for job in top_jobs:
             status = job.status or "new"
@@ -113,9 +161,9 @@ class DigestReporter:
                 counts["new"] += 1
                 
             tier_class = "tier-top" if job.tier == "TOP_TIER" else ("tier-high" if job.tier == "HIGH_MATCH" else "tier-good")
-            tech_tags = "".join(f'<span class="tag tag-tech">{t}</span>' for t in job.key_technologies[:6])
-            reasons_html = "".join(f'<li>{r}</li>' for r in job.summary_reasons)
-            loc_str = job.location or "Global"
+            tech_tags = "".join(f'<span class="tag tag-tech">{_h(t)}</span>' for t in job.key_technologies[:6])
+            reasons_html = "".join(f'<li>{_h(r)}</li>' for r in job.summary_reasons)
+            loc_str = _h(job.location or "Global")
             remote_tag = '<span class="tag tag-remote">Remote</span>' if job.is_remote else ""
             
             is_applied = (status == "applied")
@@ -125,25 +173,27 @@ class DigestReporter:
             status_text = "✅ Applied" if is_applied else "⬜ Mark as Applied"
             card_extra_class = "card-applied" if is_applied else ("card-pending" if is_pending else ("card-archived" if is_archived else ""))
             
-            min_exp = getattr(job, "min_experience", 2.0)
-            exp_display = f"≤ {int(min_exp)} yr{'s' if min_exp != 1 else ''}"
+            known_exp = min_years(job)
+            min_exp = 0 if known_exp is None else known_exp     # unknown never hides a card from the years filter
+            exp_display = years_label(job)
+            jid, jid_js, jurl, jco = _h(job.id), _js(job.id), _url(job.url), _h(job.company)
             card = f"""
-            <div id="job-card-{job.id}" class="job-card {tier_class} {card_extra_class}" data-id="{job.id}" data-status="{status}" data-company="{job.company}" data-min-exp="{min_exp}">
+            <div id="job-card-{jid}" class="job-card {tier_class} {card_extra_class}" data-id="{jid}" data-status="{_h(status)}" data-company="{jco}" data-min-exp="{min_exp}">
                 <div class="card-header">
                     <div class="badge-group">
-                        <span class="badge {tier_class}-badge">{job.tier.replace('_', ' ')}</span>
+                        <span class="badge {tier_class}-badge">{_h(job.tier.replace('_', ' '))}</span>
                         <span class="score-badge">{job.score} / 100</span>
                         <span class="badge badge-exp">⏳ {exp_display}</span>
-                        <span id="badge-status-{job.id}" class="badge badge-state state-{status}">{status.upper()}</span>
+                        <span id="badge-status-{jid}" class="badge badge-state state-{status}">{status.upper()}</span>
                     </div>
-                    <span class="company-name">{job.company}</span>
+                    <span class="company-name">{jco}</span>
                 </div>
-                <h3 class="job-title"><a href="{job.url}" target="_blank" class="apply-link">{job.title}</a></h3>
+                <h3 class="job-title"><a href="{jurl}" target="_blank" rel="noopener noreferrer" class="apply-link">{_h(job.title)}</a></h3>
                 <div class="meta-row">
                     <span>📍 {loc_str}</span>
                     {remote_tag}
-                    <span>💼 {job.seniority or 'SDE (1-2 yrs)'}</span>
-                    <span>⏳ Exp: {exp_display}</span>
+                    <span>💼 {_h(job.seniority or 'Level unstated')}</span>
+                    <span>⏳ Asks: {exp_display}</span>
                 </div>
                 <div class="tags-row">
                     {tech_tags}
@@ -153,18 +203,18 @@ class DigestReporter:
                 </ul>
                 <div class="status-action-row">
                     <label class="status-checkbox-label">
-                        <input type="checkbox" class="apply-checkbox" onchange="toggleApplied('{job.id}', this)" {checked_attr}>
+                        <input type="checkbox" class="apply-checkbox" onchange="toggleApplied({jid_js}, this)" {checked_attr}>
                         <span class="custom-check"></span>
-                        <span class="status-text" id="status-text-{job.id}">{status_text}</span>
+                        <span class="status-text" id="status-text-{jid}">{status_text}</span>
                     </label>
                     <div class="quick-status-actions">
-                        <button type="button" class="btn-pill btn-pill-pending {'active' if is_pending else ''}" onclick="setJobStatus('{job.id}', 'pending', this)">⏳ Pending</button>
-                        <button type="button" class="btn-pill btn-pill-archive {'active' if is_archived else ''}" onclick="setJobStatus('{job.id}', 'archived', this)">📁 Archive</button>
-                        <button type="button" class="btn-pill btn-pill-delete" onclick="deleteJob('{job.id}', this)" title="Permanently delete job from database">🗑️ Delete</button>
+                        <button type="button" class="btn-pill btn-pill-pending {'active' if is_pending else ''}" onclick="setJobStatus({jid_js}, 'pending', this)">⏳ Pending</button>
+                        <button type="button" class="btn-pill btn-pill-archive {'active' if is_archived else ''}" onclick="setJobStatus({jid_js}, 'archived', this)">📁 Archive</button>
+                        <button type="button" class="btn-pill btn-pill-delete" onclick="deleteJob({jid_js}, this)" title="Permanently delete job from database">🗑️ Delete</button>
                     </div>
                 </div>
                 <div class="card-footer">
-                    <a href="{job.url}" target="_blank" class="btn btn-apply" onclick="trackClick('{job.id}')">Apply on {job.company} ↗</a>
+                    <a href="{jurl}" target="_blank" rel="noopener noreferrer" class="btn btn-apply" onclick="trackClick({jid_js})">Apply on {jco} ↗</a>
                 </div>
             </div>
             """
@@ -796,7 +846,7 @@ class DigestReporter:
         const badge = document.getElementById("exp-badge");
         if (badge) {
             if (currentMaxExp === 1) badge.textContent = "≤ 1 Year (Early Career / Intern)";
-            else if (currentMaxExp === 2) badge.textContent = "≤ 2 Years (Target Fit: 1.42 yrs)";
+            else if (currentMaxExp === 2) badge.textContent = "≤ 2 Years (Target Fit: __YEARS__ yrs)";
             else if (currentMaxExp === 3) badge.textContent = "≤ 3 Years (Includes Mid-Level & IBM)";
             else if (currentMaxExp === 4) badge.textContent = "≤ 4 Years (Mid-Level)";
             else if (currentMaxExp === 5) badge.textContent = "≤ 5 Years (Senior/Lead)";
@@ -1125,7 +1175,7 @@ class DigestReporter:
             <div class="exp-title-wrap">
                 <span class="exp-icon">⏳</span>
                 <span class="exp-title">Experience:</span>
-                <span id="exp-badge" class="exp-badge">≤ 2 Years (Target Fit: 1.42 yrs)</span>
+                <span id="exp-badge" class="exp-badge">≤ 2 Years (Target Fit: __YEARS__ yrs)</span>
             </div>
             <div class="exp-slider-container">
                 <input type="range" id="exp-slider" class="exp-slider" min="1" max="6" step="1" value="2" oninput="handleExpSlider(this.value)">
@@ -1162,14 +1212,12 @@ class DigestReporter:
 </body>
 </html>
 """
-        html_content = template.replace("__DATE_STR__", date_str)\
-                               .replace("__TOTAL_JOBS__", str(len(top_jobs)))\
-                               .replace("__COUNT_NEW__", str(counts["new"]))\
-                               .replace("__COUNT_PENDING__", str(counts["pending"]))\
-                               .replace("__COUNT_APPLIED__", str(counts["applied"]))\
-                               .replace("__COMPANY_OPTIONS__", company_options_html)\
-                               .replace("__COMPANY_PILLS__", company_pills_html)\
-                               .replace("__CARDS_HTML__", "".join(cards_html))
+        subs = {"__DATE_STR__": date_str, "__TOTAL_JOBS__": str(len(top_jobs)), "__COUNT_NEW__": str(counts["new"]),
+                "__COUNT_PENDING__": str(counts["pending"]), "__COUNT_APPLIED__": str(counts["applied"]),
+                "__COMPANY_OPTIONS__": company_options_html, "__COMPANY_PILLS__": company_pills_html,
+                "__CARDS_HTML__": "".join(cards_html), "__YEARS__": _target_years()}
+        # one pass, so scraped text that happens to contain "__CARDS_HTML__" is never substituted again
+        html_content = re.sub(r"__[A-Z_]+__", lambda m: subs.get(m.group(0), m.group(0)), template)
 
         with open(report_file, "w", encoding="utf-8") as f:
             f.write(html_content)
@@ -1215,11 +1263,11 @@ class DigestReporter:
             table.add_row(
                 str(job.score),
                 f"[{tier_style}]{job.tier}[/{tier_style}]",
-                job.company,
-                job.title[:34] + ("..." if len(job.title) > 34 else ""),
-                job.location[:18] + ("..." if len(job.location) > 18 else ""),
-                stack,
-                f"[link={job.url}]Apply[/link]"
+                rich_escape(job.company),
+                rich_escape(job.title[:34] + ("..." if len(job.title) > 34 else "")),
+                rich_escape(job.location[:18] + ("..." if len(job.location) > 18 else "")),
+                rich_escape(stack),
+                f"[link={rich_escape(job.url)}]Apply[/link]"
             )
 
         console.print(table)
@@ -1230,7 +1278,7 @@ class DigestReporter:
         reasons = " • ".join(job.summary_reasons) if job.summary_reasons else "High overall score"
         
         return [
-            f"### [{job.title}]({job.url})",
+            f"### [{_md(job.title)}]({job.url})",
             f"- **Company:** **{job.company}** | **Location:** {job.location}{remote_badge} | **Seniority:** {job.seniority or 'N/A'}",
             f"- **Match Score:** `{job.score} / 100` ({job.tier}){tech_badge}",
             f"- **Why this job:** _{reasons}_",

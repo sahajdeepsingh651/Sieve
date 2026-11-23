@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sieve Autofill
 // @namespace    sieve.local
-// @version      1.3.0
+// @version      1.4.0
 // @description  Fills job applications from your Sieve profile, drafts free-text answers, learns your edits. Never clicks submit.
 // @match        https://*.greenhouse.io/*
 // @match        https://jobs.lever.co/*
@@ -24,7 +24,7 @@
 
 (function () {
   "use strict";
-  const VERSION = "1.2.0";
+  const VERSION = "1.4.0";
   const API = "http://127.0.0.1:5050";
 
   // On the Sieve board itself: just announce that the script is installed.
@@ -140,7 +140,7 @@
       [/\bfirst\s*name|given name|forename/, p.first_name],
       [/\blast\s*name|surname|family name/, p.last_name],
       [/preferred (first )?name|nick ?name/, p.preferred_name || p.first_name],
-      [/^(full |your |legal )?name\b/, `${p.first_name} ${p.last_name}`],
+      [/^(full |your |legal )?name\s*\*?$/, `${p.first_name} ${p.last_name}`],
       [/e-?mail/, p.email],
       [/phone|mobile|contact number|whatsapp/, p.phone],
       [/linkedin/, p.linkedin],
@@ -148,7 +148,7 @@
       [/portfolio|personal (web)?site|^website|blog/, p.website || p.github],
       [/current (company|employer|organi[sz]ation)|^company( name)?$|present employer|most recent (company|employer)/, p.current_company],
       [/current (job )?title|current (role|designation)|^job title$|^title$/, p.current_title],
-      [/years of (professional |relevant |total |work )?experience|total experience|experience in years|how many years/, p.years_experience],
+      [/years of (professional |relevant |total |work )?experience(?! (with|in|using|of) )|total experience|experience in years|how many years of (total |professional |relevant |work )?experience( do you have)?\s*\??$/, p.years_experience],
       [/notice period|serving notice|how soon can you join|joining time/, p.notice_period],
       [/current (ctc|compensation|salary|package|base)|present ctc/, p.current_ctc],
       [/expected (ctc|compensation|salary|package)|salary expectation|desired (salary|compensation)|compensation expectation/, p.expected_ctc],
@@ -161,7 +161,8 @@
       [/graduation (year|date)|year of graduation|passing year|grad year/, p.grad_year],
       [/\b(c?gpa|grade point)\b/, p.cgpa],
       [/sponsor|work visa|require.*visa/, p.needs_sponsorship],
-      [/(currently|previously|ever).{0,30}(employed|worked|contracted).{0,20}(by|for|at)|former employee|worked here before/, "No"],
+      [/(currently|previously|ever).{0,30}(employed|worked|contracted).{0,20}(by|for|at)|former employee|worked here before/,
+        ctx && ctx.job && ctx.job.company && l.includes(String(ctx.job.company).toLowerCase().split(/[ ,(]/)[0]) || /\bthis company\b|\bus\b|\bour\b/.test(l) ? "No" : null],
       [/in which country do you (currently )?(work|live|reside)|country (of|where you) (currently )?(residence|work|live|reside)|^country( of residence)?$|^country\b|current country/, (p.location || "India").split(",").pop().trim()],
       [/(legally )?(authori[sz]ed|eligible|permitted|right) to work/, /(united states|\bu\.?s\.?\b|canada|united kingdom|\buk\b|europe|australia|singapore|germany|ireland)/.test(l) ? "" : p.work_auth_india],
       [/relocat/, p.willing_to_relocate],
@@ -295,7 +296,21 @@
     return ctx;
   }
 
-  async function fill() {
+  // Ashby-style Yes/No buttons. Only a plain yes/no answer clicks one, and never a button that would submit the form
+  // (a <button> without a type inside a <form> is a submit button).
+  function clickYesNo(f, want) {
+    const w = String(want).trim();
+    const b = /^(y|yes|true)$/i.test(w) ? f.btns[0] : /^(n|no|false)$/i.test(w) ? f.btns[1] : null;
+    if (!b || b.getAttribute("type") === "submit" || (!b.hasAttribute("type") && b.form)) return false;
+    b.click();
+    return true;
+  }
+  let fillRun = null;
+  function fill() {     // one fill at a time: the auto-fill and the panel button must not run in parallel
+    if (!fillRun) fillRun = fillOnce().finally(() => { fillRun = null; });
+    return fillRun;
+  }
+  async function fillOnce() {
     setStatus("Filling…");
     try { await loadContext(); } catch (e) { return setStatus(e.message, true); }
     const p = ctx.profile, learned = ctx.answers || {};
@@ -310,7 +325,7 @@
       const empty = f.kind === "radio" ? !f.els.some((e) => e.checked)
         : f.kind === "checkbox" ? !f.el.checked
         : f.kind === "file" ? !(f.el.files && f.el.files.length)
-        : f.kind === "yesno" ? true : !f.el.value;
+        : f.kind === "yesno" ? true : !valueOf(f);
       if (!empty) continue;
       if (EEO.test(l)) { res.eeo++; mark(f, "eeo", "left blank on purpose"); continue; }
       if (f.kind === "checkbox") { if (CONSENT.test(l)) { res.you.push(f); mark(f, "you", "consent: you tick it"); } continue; }
@@ -332,7 +347,7 @@
         const alts = /how did you|where did you|^source$|referred/.test(l) ? [want, "careers page", "company website", "website", "linkedin", "other"] : [want];
         if (f.kind === "select") ok = alts.some((a) => fillSelect(f.el, a));
         else if (f.kind === "radio") ok = alts.some((a) => fillRadio(f, a));
-        else if (f.kind === "yesno") { const b = f.btns[/^y/i.test(want) ? 0 : 1]; b.click(); }
+        else if (f.kind === "yesno") ok = clickYesNo(f, want);
         else if (f.kind === "combobox") ok = await fillCombobox(f.el, want, label);
         else {
           setValue(f.el, f.el.maxLength > 0 ? String(want).slice(0, f.el.maxLength) : String(want));
@@ -373,14 +388,13 @@
   let lastCapture = 0;
   function snapshot() {
     return collect().map((f) => {
-      let value = "";
-      if (f.kind === "radio") { const c = f.els.find((e) => e.checked); value = c ? optionLabel(c) : ""; }
-      else if (f.kind === "select") value = f.el.selectedOptions[0] ? f.el.selectedOptions[0].text : "";
-      else if (f.kind === "checkbox" || f.kind === "file" || f.kind === "yesno") value = "";
-      else value = f.el.value;
+      // Same reader as the Autopilot report: an untouched <select> is "", a react-select shows its chosen text.
+      const value = f.kind === "checkbox" || f.kind === "file" || f.kind === "yesno" ? "" : valueOf(f);
       return { label: f.label, value, kind: f.kind };
     }).filter((x) => x.label && x.value);
   }
+  const NARRATIVE = /\b(why|describe|tell us|explain|what (excites|interests|motivates)|cover letter|additional information|anything else|about yourself|summary)\b/;
+  let confirmWatch = null;
   function capture() {
     if (Date.now() - lastCapture < 5000) return;
     const fields = snapshot();
@@ -390,10 +404,28 @@
     if (fields.length < 3 || !identity) return;
     lastCapture = Date.now();
     // Free text (why-this-company, cover letters) is company-specific: never reuse it elsewhere.
-    const learnable = fields.filter((f) => f.kind !== "textarea" && f.value.length <= 100 && !FREE_TEXT.test(f.label.toLowerCase()));
-    gm("POST", "/api/submitted", { url: location.href, fields: learnable })
-      .then((r) => setStatus(r.status === "applied" ? "Marked applied in Sieve ✓" : `Saved ${r.learned} answers for next time`))
-      .catch(() => {});
+    const learnable = fields.filter((f) => f.kind !== "textarea" && f.value.length <= 100 && !(f.kind === "text" && NARRATIVE.test(f.label.toLowerCase())));
+    // 1) Learn what you typed now. 2) Mark the job applied only once the site actually accepted the form:
+    // a submit that fails validation (unticked consent box, captcha) keeps the form on screen and must not count.
+    const url0 = location.href;
+    gm("POST", "/api/submitted", { url: url0, fields: learnable, final: false })
+      .then((r) => setStatus(`Saved ${r.learned} answers for next time`)).catch(() => {});
+    watchForConfirmation(url0);
+  }
+  function watchForConfirmation(url0) {
+    if (confirmWatch) return;
+    const base = url0.split("#")[0], t0 = Date.now();
+    const THANKS = /thank you for (applying|your application|submitting)|application (has been |was )?(successfully )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)/i;
+    let goneFor = 0;
+    confirmWatch = setInterval(() => {
+      goneFor = formPresent() ? 0 : goneFor + 1;          // the form must stay gone: a re-render while it validates doesn't count
+      const moved = location.href.split("#")[0] !== base, said = THANKS.test((document.body.innerText || "").slice(0, 20000));
+      if (goneFor >= 3 || moved || said) {
+        clearInterval(confirmWatch); confirmWatch = null;
+        gm("POST", "/api/submitted", { url: url0, fields: [], final: true })
+          .then((r) => setStatus(r.status === "applied" ? "Marked applied in Sieve ✓" : "Submitted")).catch(() => {});
+      } else if (Date.now() - t0 > 180000) { clearInterval(confirmWatch); confirmWatch = null; }
+    }, 1500);
   }
   document.addEventListener("submit", capture, true);
   document.addEventListener("click", (e) => {
@@ -446,17 +478,22 @@
     }
     return out;
   }
-  async function fillOne(i, want) {
-    const f = lastFields[i];
-    if (!f || want == null || want === "") return false;
+  async function fillOne(i, want, label) {
+    if (want == null || want === "") return false;
+    // The page may have re-rendered since the question was asked: find the field again by its label.
+    const fresh = collect(), same = (x) => clean(x.label || "").toLowerCase() === clean(label || "").toLowerCase();
+    const f = label ? (fresh[i] && same(fresh[i]) ? fresh[i] : fresh.find(same)) : fresh[i];
+    lastFields = fresh;
+    if (!f) return false;
     let ok = false;
     if (f.kind === "select") ok = fillSelect(f.el, want);
     else if (f.kind === "radio") ok = fillRadio(f, want);
-    else if (f.kind === "yesno") { f.btns[/^y/i.test(want) ? 0 : 1].click(); ok = true; }
+    else if (f.kind === "yesno") ok = clickYesNo(f, want);
     else if (f.kind === "combobox") ok = await fillCombobox(f.el, want, f.label);
     else if (f.kind === "checkbox") { if (/^(y|yes|true|checked)$/i.test(String(want)) && !f.el.checked) f.el.click(); ok = f.el.checked; }
     else if (f.kind === "file") ok = false;
     else { setValue(f.el, f.el.maxLength > 0 ? String(want).slice(0, f.el.maxLength) : String(want)); await sleep(60); ok = !!f.el.value; }
+    if (ok && f.kind !== "file") ok = !!valueOf(f) || f.kind === "yesno";      // a value written to a detached element doesn't count
     if (ok) {
       mark(f, "filled", "you answered");
       if (lastRes) { lastRes.you = lastRes.you.filter((x) => x.el !== f.el); lastRes.filled++; if (shadow) renderResult(lastRes); }

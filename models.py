@@ -10,8 +10,15 @@ class Job(BaseModel):
     location: str = "Unknown"
     department: Optional[str] = "Engineering"
     description: Optional[str] = ""
-    posted_at: Optional[str] = None
+    posted_at: Optional[str] = None   # ISO-8601 UTC (crawlers.base.to_iso_utc) or None when unknown
     discovered_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+
+    # The configured CompanyConfig.name whose crawl produced this job (set by the engine). `company` is the
+    # display name, which for the YC / Wellfound boards is the startup's own name; liveness joins on `source`.
+    source: Optional[str] = None
+    # Crawler-supplied text used ONLY when `description` is empty (detail fetch missing/failed) and the job is
+    # brand new; never stored over a real description. Not persisted.
+    fallback_description: Optional[str] = Field(default=None, exclude=True)
     
     # Intelligence & Analysis fields
     score: float = 0.0
@@ -20,7 +27,7 @@ class Job(BaseModel):
     summary_reasons: List[str] = Field(default_factory=list)
     key_technologies: List[str] = Field(default_factory=list)
     seniority: Optional[str] = None
-    min_experience: float = 2.0
+    min_experience: Optional[float] = None      # None = the posting states no requirement
     is_remote: bool = False
     
     # Status tracking

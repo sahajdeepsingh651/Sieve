@@ -23,6 +23,7 @@ import sqlite3
 import argparse
 import subprocess
 from datetime import datetime, timedelta
+from typing import Optional
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.getenv("SIEVE_DB", os.path.join(ROOT, "jobs.db"))
@@ -34,14 +35,16 @@ MAX_ATTEMPTS = 3
 UNIT = "job-crawler.service"
 
 
-def crawled_today(now: datetime) -> bool:
-    day = now.strftime("%Y-%m-%d")
+def crawled_today(now: datetime) -> Optional[bool]:
+    """True if a successful crawl finished since EARLIEST_HOUR today (a 00:30 crawl doesn't count as this morning's).
+    None if the database can't be read."""
+    since = now.strftime("%Y-%m-%d") + f"T{EARLIEST_HOUR:02d}"
     try:
         with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10) as conn:
-            row = conn.execute("SELECT 1 FROM crawl_runs WHERE completed_at >= ? AND successful_companies > 0 LIMIT 1", (day,)).fetchone()
+            row = conn.execute("SELECT 1 FROM crawl_runs WHERE completed_at >= ? AND successful_companies > 0 LIMIT 1", (since,)).fetchone()
         return bool(row)
     except sqlite3.Error:
-        return True          # can't tell: don't fire blindly
+        return None
 
 
 def _sh(*cmd) -> str:
@@ -85,7 +88,10 @@ def decide(now: datetime, state: dict) -> str:
         return f"before {EARLIEST_HOUR:02d}:00"
     if state.get("day") != now.strftime("%Y-%m-%d"):
         state.update(day=now.strftime("%Y-%m-%d"), attempts=0, last=None)
-    if crawled_today(now):
+    done = crawled_today(now)
+    if done is None:
+        return "can't read the crawl history (database unreadable): not starting blindly"
+    if done:
         return "already crawled today"
     if unit_active():
         return "crawl is running"

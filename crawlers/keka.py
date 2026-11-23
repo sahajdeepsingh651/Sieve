@@ -2,7 +2,7 @@ import re
 import logging
 from typing import List
 from models import Job
-from crawlers.base import BaseCrawler
+from crawlers.base import BaseCrawler, to_iso_utc
 
 logger = logging.getLogger(__name__)
 GUID = re.compile(r"/ats/documents/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/")
@@ -21,11 +21,9 @@ class KekaCrawler(BaseCrawler):
             m = GUID.search(info.text) if info.status_code == 200 else None
         if not m:
             raise RuntimeError(f"[{self.config.name}] Keka portal id not found on {base}/")
-        resp = self.request("GET", f"{base}/api/embedjobs/default/active/{m.group(1)}")
-        if resp.status_code != 200:
-            raise RuntimeError(f"[{self.config.name}] Keka returned HTTP {resp.status_code}")
+        data = self.get_json(f"{base}/api/embedjobs/default/active/{m.group(1)}", expect=(list, type(None)))
         jobs = []
-        for item in resp.json() or []:
+        for item in data or []:    # [] / null: the portal is up and has no active openings
             locs = []
             for l in item.get("jobLocations") or []:
                 parts = [l.get("city") or l.get("name"), l.get("state"), l.get("countryName")]
@@ -35,14 +33,14 @@ class KekaCrawler(BaseCrawler):
             exp = (item.get("experience") or "").strip()
             desc = (f"<p>Experience: {exp}</p>" if exp else "") + (item.get("description") or "")
             jobs.append(Job(
-                id=f"{self.config.name.lower()}_{item['id']}",
+                id=self.make_id(item['id']),
                 company=self.config.name,
                 title=(item.get("title") or "").strip(),
                 url=f"{base}/jobdetails/{item['id']}",
                 location=location,
                 department=item.get("departmentName") or "Engineering",
                 description=desc,
-                posted_at=item.get("publishedOn"),
+                posted_at=to_iso_utc(item.get("publishedOn")),
                 is_remote=remote,
             ))
         logger.info(f"[{self.config.name}] Successfully fetched {len(jobs)} jobs from Keka.")

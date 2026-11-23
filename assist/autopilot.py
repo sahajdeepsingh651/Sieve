@@ -45,6 +45,8 @@ logger = logging.getLogger("autopilot")
 
 DATA_DIR = os.getenv("SIEVE_DATA_DIR") or os.path.join(ROOT, "data", "autopilot")          # screenshots / videos: contain your details, git-ignored
 PROFILE_DIR = os.path.expanduser(os.getenv("SIEVE_CHROME_PROFILE", "~/.sieve/chrome-profile"))
+PROFILE_DIR_HEADLESS = PROFILE_DIR + "-headless"        # background fills never share a profile with the window you review in
+FORCE_HEADLESS = bool(os.getenv("SIEVE_FORCE_HEADLESS"))   # tests: run the "visible" runner headless too
 USERSCRIPT = os.path.join(ROOT, "web", "sieve.user.js")
 ACTIVE = ("queued", "starting", "opening", "waiting_form", "filling", "needs_input", "ready")
 FINISHED = ("submitted", "closed", "failed", "cancelled")
@@ -65,10 +67,15 @@ def _conn():
             id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, page INTEGER, idx INTEGER, label TEXT, kind TEXT,
             options TEXT, answer TEXT, state TEXT DEFAULT 'pending', created_at TEXT);
     """)
+    conn.execute("CREATE TABLE IF NOT EXISTS job_answers (job_id TEXT, qnorm TEXT, answer TEXT, PRIMARY KEY (job_id, qnorm))")
     try:
         conn.execute("ALTER TABLE apply_runs ADD COLUMN focus INTEGER DEFAULT 0")
     except sqlite3.OperationalError:
         pass                                      # already there
+    try:
+        conn.execute("ALTER TABLE apply_runs ADD COLUMN parent_id INTEGER")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -77,10 +84,15 @@ def _now() -> str:
 
 
 def set_run(run_id: int, **fields):
+    """Update a run. A write that would make a finished run (cancelled / closed / ...) active again is ignored:
+    you pressed Stop or Review while the runner was mid-fill, and its late "ready" must not undo that."""
     fields["updated_at"] = _now()
     cols = ", ".join(f"{k} = ?" for k in fields)
+    guard = ""
+    if fields.get("status") in ACTIVE:
+        guard = f" AND status NOT IN ({','.join('?' * len(FINISHED))})"
     with _conn() as conn:
-        conn.execute(f"UPDATE apply_runs SET {cols} WHERE id = ?", (*fields.values(), run_id))
+        conn.execute(f"UPDATE apply_runs SET {cols} WHERE id = ?{guard}", (*fields.values(), run_id, *(FINISHED if guard else ())))
         conn.commit()
 
 
@@ -93,21 +105,26 @@ def get_run(run_id: int) -> Optional[Dict]:
 def _alive(pid) -> bool:
     try:
         os.kill(int(pid), 0)
-        return True
     except (TypeError, ValueError, ProcessLookupError):
         return False
     except PermissionError:
         return True
+    try:                                    # the pid may have been reused by an unrelated process
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            return b"assist.autopilot" in f.read()
+    except OSError:
+        return True
 
 
-def _runner_lock_path() -> str:
+def _runner_lock_path(headless: bool = True) -> str:
     os.makedirs(DATA_DIR, exist_ok=True)
-    return os.path.join(DATA_DIR, "runner.lock")
+    return os.path.join(DATA_DIR, "runner.lock" if headless else "runner-visible.lock")
 
 
-def runner_alive() -> bool:
-    """The runner holds an exclusive flock for its whole life; if we can take it, nobody is running."""
-    fd = os.open(_runner_lock_path(), os.O_CREAT | os.O_RDWR)
+def runner_alive(headless: bool = True) -> bool:
+    """Two runners: the background (headless) one fills; the visible one only opens what you ask to review.
+    Each holds an exclusive flock for its whole life; if we can take it, nobody is running."""
+    fd = os.open(_runner_lock_path(headless), os.O_CREAT | os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -123,10 +140,18 @@ def active_runs() -> List[Dict]:
         rows = [dict(r) for r in conn.execute(f"SELECT * FROM apply_runs WHERE status IN ({','.join('?' * len(ACTIVE))}) ORDER BY id", ACTIVE)]
     if not rows:
         return rows
-    alive = runner_alive()
+    mode_alive = {True: runner_alive(True), False: runner_alive(False)}
     out = []
     for r in rows:
+        alive = mode_alive[bool(r["headless"])] or (r["status"] not in ("queued", "starting") and _alive(r["pid"]))   # pid: survives runner upgrades
         age = (datetime.now() - datetime.fromisoformat(r["updated_at"])).total_seconds()
+        if r["status"] == "ready" and r["headless"]:
+            # Background fills close their tab once filled (reviewing reopens a fresh one), so no runner is expected.
+            if age > 24 * 3600:
+                set_run(r["id"], status="closed", message="Expired: filled more than a day ago. Press f on the job to prepare it again.")
+                continue
+            out.append(r)
+            continue
         if not alive and r["status"] not in ("queued", "starting"):
             # The runner died without saying so (Chrome killed, crash): don't leave ghosts that block the board.
             set_run(r["id"], status="failed", message="Autopilot stopped unexpectedly (Chrome closed or the process was killed).")
@@ -135,8 +160,9 @@ def active_runs() -> List[Dict]:
             set_run(r["id"], status="failed", message="Autopilot never started; see logs/autopilot.log.")
             continue
         out.append(r)
-    if not alive and any(r["status"] in ("queued", "starting") for r in out):
-        ensure_runner()          # e.g. the runner crashed with work still queued
+    for mode in (True, False):
+        if not mode_alive[mode] and any(r["status"] in ("queued", "starting") and bool(r["headless"]) == mode for r in out):
+            ensure_runner(mode)          # e.g. the runner crashed with work still queued
     return out
 
 
@@ -165,17 +191,46 @@ def answer_question(qid: int, answer: Optional[str], skip: bool = False) -> bool
         answer = None if skip else (answer or "").strip()
         conn.execute("UPDATE apply_questions SET answer = ?, state = ? WHERE id = ?", (answer, "skipped" if skip else "answered", qid))
         if not skip and answer:
-            # The same question on the other tabs ("Nationality", "Privacy notice") gets the same answer.
+            def keep(q):                    # job-scoped copy: a long answer survives the review window refilling the form
+                jid = (conn.execute("SELECT job_id FROM apply_runs WHERE id = ?", (q["run_id"],)).fetchone() or [None])[0]
+                if jid:
+                    conn.execute("INSERT OR REPLACE INTO job_answers (job_id, qnorm, answer) VALUES (?, ?, ?)",
+                                 (jid, prof.normalize_question(q["label"]), answer))
+            keep(row)
+            # The same short question on the other tabs ("Nationality", "Privacy notice") gets the same answer.
+            # Free text ("Why us?", cover letters) is company-specific: it must never land in another company's form.
             qn = prof.normalize_question(row["label"])
             for o in conn.execute("SELECT * FROM apply_questions WHERE state = 'pending' AND id != ?", (qid,)).fetchall():
                 opts = json.loads(o["options"] or "[]")
-                if prof.normalize_question(o["label"]) == qn and (not opts or answer in opts):
+                same = prof.normalize_question(o["label"]) == qn
+                if same and ((opts and answer in opts) or (not opts and o["kind"] != "textarea" and len(answer) <= 100)):
                     conn.execute("UPDATE apply_questions SET answer = ?, state = 'answered' WHERE id = ?", (answer, o["id"]))
+                    keep(o)
         conn.commit()
     return True
 
 
+def job_answers(job_id: Optional[str]) -> Dict[str, str]:
+    """Answers you gave for this specific job (any length): merged over the learned answers when its form is filled."""
+    if not job_id:
+        return {}
+    with _conn() as conn:
+        return {r["qnorm"]: r["answer"] for r in conn.execute("SELECT qnorm, answer FROM job_answers WHERE job_id = ?", (job_id,))}
+
+
 # ------------------------------------------------------------------ what Autopilot may touch
+def _match_regex(pat: str) -> Optional[str]:
+    """A userscript @match pattern as a regex anchored on the real host: `*` in the host may only span hostname
+    characters (never `/`, `?`, `@`, `:`), so https://evil.example/x.greenhouse.io/ cannot pass."""
+    m = re.match(r"^(https?|\*)://([^/]+)(/.*)?$", pat)
+    if not m:
+        return None
+    scheme = "https?" if m.group(1) == "*" else m.group(1)
+    host = re.escape(m.group(2)).replace(r"\*", "[A-Za-z0-9.-]*")
+    path = re.escape(m.group(3) or "/*").replace(r"\*", ".*")
+    return f"^{scheme}://{host}{path}$"
+
+
 def _userscript_hosts() -> List[str]:
     """The sites the userscript declares with @match: Autopilot honours the same list, nothing broader."""
     out = []
@@ -183,12 +238,15 @@ def _userscript_hosts() -> List[str]:
         pat = m.group(1)
         if "127.0.0.1" in pat:
             continue
-        out.append("^" + re.escape(pat).replace(r"\*", ".*") + "$")
+        rx = _match_regex(pat)
+        if rx:
+            out.append(rx)
     return out
 
 
 def url_allowed(url: str) -> bool:
-    if (urlparse(url).hostname or "") in LOCAL_HOSTS:
+    u = urlparse(url)
+    if u.scheme in ("http", "https") and (u.hostname or "") in LOCAL_HOSTS and "@" not in (u.netloc or ""):
         return True
     return any(re.match(p, url) for p in _userscript_hosts())
 
@@ -199,9 +257,9 @@ GM_PATHS = ("/api/autofill", "/api/draft", "/api/resume.pdf", "/api/submitted", 
 # JS injected before the userscript. GM_xmlhttpRequest is bridged to Python (so no browser CORS / private-network
 # rules apply, and only GM_PATHS reach the board).
 SHIM_JS = r"""
-window.GM_xmlhttpRequest = (o) => {
+const GM_xmlhttpRequest = (o) => {          // a closure const: page scripts cannot see or call it
   const u = new URL(o.url);
-  window[__BINDING__]({ method: o.method, path: u.pathname + u.search, data: o.data || null, responseType: o.responseType || "json" })
+  __B({ method: o.method, path: u.pathname + u.search, data: o.data || null, responseType: o.responseType || "json" })
     .then((r) => {
       let response = r.json;
       if (o.responseType === "blob") {
@@ -226,15 +284,24 @@ GUARD_JS = r"""
     addEventListener(t, (e) => { if (e.isTrusted) humanAt = Date.now(); }, true);
   const SUBMITISH = new RegExp(__SUBMIT__, "i");
   const text = (b) => ((b.innerText || b.value || "").replace(/\s+/g, " ").trim());
+  const recent = () => Date.now() - humanAt <= 90000;
+  // A <button> with no type inside a form IS a submit button, whatever it says on it.
+  const isSubmitType = (b) => b.matches('input[type="submit"], input[type="image"], button[type="submit"]') || (b.matches("button:not([type])") && !!b.form);
   document.addEventListener("click", (e) => {
     if (e.isTrusted) return;
-    const b = e.target.closest && e.target.closest('button, input[type="submit"], [role="button"]');
-    if (b && (b.matches('input[type="submit"]') || SUBMITISH.test(text(b)))) {
+    const b = e.target.closest && e.target.closest('button, input[type="submit"], input[type="image"], [role="button"]');
+    if (b && (isSubmitType(b) || SUBMITISH.test(text(b))) && !recent()) {
       e.preventDefault(); e.stopImmediatePropagation(); console.warn("[sieve-guard] blocked a synthetic click on", text(b));
     }
   }, true);
+  // form.submit() fires no submit event at all, so wrap it.
+  const nativeSubmit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function () {
+    if (!recent()) { console.warn("[sieve-guard] blocked form.submit() nobody clicked"); return; }
+    return nativeSubmit.apply(this, arguments);
+  };
   document.addEventListener("submit", (e) => {
-    if (!e.isTrusted || Date.now() - humanAt > 90000) { e.preventDefault(); e.stopImmediatePropagation(); console.warn("[sieve-guard] blocked a form submit nobody clicked"); }
+    if (!e.isTrusted || !recent()) { e.preventDefault(); e.stopImmediatePropagation(); console.warn("[sieve-guard] blocked a form submit nobody clicked"); }
   }, true);
 })();
 """
@@ -242,13 +309,15 @@ GUARD_JS = r"""
 
 def build_init_script(binding: str, extra_hosts: List[str]) -> str:
     allow = _userscript_hosts() + [f"^https?://{re.escape(h)}[:/]" for h in extra_hosts]
-    shim = SHIM_JS.replace("__BINDING__", json.dumps(binding))
+    shim = SHIM_JS
     guard = GUARD_JS.replace("__SUBMIT__", json.dumps(SUBMIT_TEXT))
     userscript = open(USERSCRIPT).read()
     return f"""(function () {{
   if (window.top !== window) return;
   const OK = {json.dumps(allow)};
   if (!OK.some((r) => new RegExp(r).test(location.href))) return;
+  const __B = window[{json.dumps(binding)}];
+  try {{ delete window[{json.dumps(binding)}]; }} catch (e) {{ /* the closure copy is the only one we use */ }}
   {shim}
   {guard}
   const go = () => {{ {userscript} }};
@@ -267,16 +336,25 @@ def _make_gm(state: Dict):
     def gm(source, args):
         # Only the page we opened may call this, and only the few endpoints the filler needs.
         path = args.get("path") or ""
-        page_url = source["page"].url if source.get("page") else ""
+        page = source.get("page")
+        page_url = page.url if page else ""
+        if page is not None and source.get("frame") is not None and source["frame"] != page.main_frame:
+            logger.warning("blocked gm call from a sub-frame of %s", page_url[:80])      # ads / embeds on the page
+            return {"status": 403, "json": {"error": "not allowed"}}
         if not url_allowed(page_url) or not any(path.split("?")[0] == p for p in GM_PATHS):
             logger.warning("blocked gm call %s from %s", path, page_url[:80])
             return {"status": 403, "json": {"error": "not allowed"}}
-        if path.startswith("/api/submitted") and source.get("page") in state["page_run"]:
-            state["submitted"].add(state["page_run"][source["page"]])
         try:
             data = json.loads(args["data"]) if args.get("data") else None
-            resp = requests.request(args.get("method") or "GET", _api_base() + path, json=data, timeout=90,
-                                    headers={"X-Sieve": "1"})
+        except ValueError:
+            data = None
+        # The userscript reports twice: when you click Submit (learn answers only) and, once the site really
+        # accepted the form, with final=true. Only the second marks the run submitted.
+        if path.startswith("/api/submitted") and page in state["page_run"] and (data or {}).get("final", True):
+            state["submitted"].add(state["page_run"][page])
+        try:
+            resp = requests.request(args.get("method") or "GET", _api_base() + path, json=data,
+                                    timeout=300 if path.startswith("/api/draft") else 90, headers={"X-Sieve": "1"})
         except requests.RequestException as e:
             return {"status": 502, "json": {"error": str(e)}}
         if args.get("responseType") == "blob":
@@ -321,8 +399,10 @@ def _snapshot(page, run_id, n, pages_done, fields, partial):
 class _Tab:
     """One run = one tab. phase: load -> (asking) -> ready; the runner ticks every tab in turn."""
 
-    def __init__(self, run_id: int, page, job_id: Optional[str]):
-        self.id, self.page, self.job_id = run_id, page, job_id
+    def __init__(self, run_id: int, page, job_id: Optional[str], headless: bool = True):
+        self.id, self.page, self.job_id, self.headless = run_id, page, job_id, headless
+        self.last_url = ""
+        self.asking_since = 0.0
         self.pages_done: List[Dict] = []
         self.seen = set()
         self.phase = "load"
@@ -339,15 +419,19 @@ def _finalize(tab: _Tab):
     tab.seen.add((page.url.split("#")[0], tuple(sorted(r["label"] for r in final))))
     _snapshot(page, run_id, tab.n, tab.pages_done, final, partial=False)
     todo = sum(1 for f in final if f["state"] == "you" and not f["value"])
+    bg = bool((get_run(run_id) or {}).get("headless"))
     set_run(run_id, status="ready",
-            message=("Ready for your review — " + (f"{todo} item{'s' if todo != 1 else ''} still need{'s' if todo == 1 else ''} you. " if todo else "")
-                     + "Check the tab in Chrome, then click Submit yourself."))
+            message=("Filled in the background — " if bg else "Ready for your review — ")
+                    + (f"{todo} item{'s' if todo != 1 else ''} still need{'s' if todo == 1 else ''} you. " if todo else "")
+                    + ("Click Review application to open it in Chrome, check it, then click Submit yourself." if bg
+                       else "Check the tab in Chrome, then click Submit yourself."))
     tab.phase = "ready"
 
 
 def _fill_page(tab: _Tab):
     page, run_id = tab.page, tab.id
     tab.n = len(tab.pages_done) + 1
+    tab.last_url = page.url.split("#")[0]
     set_run(run_id, status="filling", message=f"Filling page {tab.n}…" if tab.n > 1 else "Filling the form…")
     try:                                   # let the site finish loading/hydrating before typing into it
         page.wait_for_load_state("networkidle", timeout=8000)
@@ -372,7 +456,7 @@ def _fill_page(tab: _Tab):
         conn.commit()
     _snapshot(page, run_id, tab.n, tab.pages_done, rep, partial=True)   # lets you see what is filled while you answer
     set_run(run_id, status="needs_input", message=f"{len(asks)} question{'s' if len(asks) != 1 else ''} for you — answer on the board (Autopilot tab).")
-    tab.phase, tab.url0 = "asking", page.url
+    tab.phase, tab.url0, tab.asking_since = "asking", page.url, time.time()
 
 
 def _apply_answers(tab: _Tab):
@@ -384,7 +468,7 @@ def _apply_answers(tab: _Tab):
     for q in [q for q in rows if q["state"] == "answered"]:
         ok = False
         try:
-            ok = page.evaluate("([i, v]) => window.__sieve.fillOne(i, v)", [q["idx"], q["answer"]])
+            ok = page.evaluate("([i, v, l]) => window.__sieve.fillOne(i, v, l)", [q["idx"], q["answer"], q["label"]])
         except PWError:
             pass
         with _conn() as conn:
@@ -443,14 +527,17 @@ def _tick(tab: _Tab, state: Dict, ctx) -> bool:
         if tab.done_at is None:
             set_run(rid, status="submitted", message="Submitted ✓ — recorded as applied.")
             tab.done_at = time.time()
-        if time.time() - tab.done_at > 8:
-            if len([p for p in ctx.pages if not p.is_closed()]) > 1:          # keep the last tab: closing it quits Chrome
-                _close(page)
-            return False
-        return True
+        return False            # the tab stays open on the site's confirmation page; closing it is up to you
+    if tab.phase == "asking" and time.time() - tab.asking_since > 6 * 3600:
+        set_run(rid, status="closed", message="Expired: nobody answered the questions for 6 hours. Press f on the job to start again.")
+        _close(page)
+        return False
     try:
         if tab.phase == "asking":
             _apply_answers(tab)
+            if tab.phase == "ready" and tab.headless:
+                _close(page)         # filled; reviewing opens a fresh window and refills from your saved answers
+                return False
             return True
         if time.time() < tab.next_check:
             return True
@@ -466,7 +553,12 @@ def _tick(tab: _Tab, state: Dict, ctx) -> bool:
         if sig in tab.seen:
             return True
         tab.seen.add(sig)
+        if tab.phase == "ready" and sig[0] == tab.last_url:
+            return True              # the same page grew a conditional field while you review: never refill over you
         _fill_page(tab)
+        if tab.phase == "ready" and tab.headless:
+            _close(page)
+            return False
     except PWError:
         if page.is_closed():
             set_run(rid, status="closed", message="Tab closed without submitting.")
@@ -474,9 +566,9 @@ def _tick(tab: _Tab, state: Dict, ctx) -> bool:
     return True
 
 
-def _queued() -> List[Dict]:
+def _queued(headless: bool = True) -> List[Dict]:
     with _conn() as conn:
-        return [dict(r) for r in conn.execute("SELECT * FROM apply_runs WHERE status = 'queued' ORDER BY id")]
+        return [dict(r) for r in conn.execute("SELECT * FROM apply_runs WHERE status = 'queued' AND headless = ? ORDER BY id", (int(headless),))]
 
 
 def _claim(run_id: int) -> bool:
@@ -502,29 +594,32 @@ def _warm(job_id: Optional[str]):
     threading.Thread(target=go, daemon=True).start()
 
 
-def _notify(tabs: Dict[int, "_Tab"]):
+def _notify(since: str):
     import shutil
-    asking = sum(1 for t in tabs.values() if t.phase == "asking")
-    ready = sum(1 for t in tabs.values() if t.phase == "ready")
+    with _conn() as conn:
+        ready, asking = [conn.execute("SELECT count(*) FROM apply_runs WHERE headless = 1 AND status = ? AND updated_at >= ?", (st, since)).fetchone()[0]
+                         for st in ("ready", "needs_input")]
     if shutil.which("notify-send") and (asking or ready):
         subprocess.run(["notify-send", "-a", "Sieve", "Autopilot is done filling",
-                        f"{ready} ready to review" + (f", {asking} need your answers" if asking else "") + ". Open the Sieve board → Autopilot."],
+                        f"{ready} ready to review" + (f", {asking} need your answers" if asking else "") + ". Open the Sieve board → Today."],
                        timeout=10, check=False)
 
 
-def serve():
-    """The runner: one Chrome, one tab per run, until you close Chrome or everything is finished."""
+def serve(headless: bool = True):
+    """A runner: one Chrome, one tab per run, until you close Chrome or everything is finished.
+    headless=True is the background filler; headless=False is the window you review in (opened on request)."""
     from playwright.sync_api import sync_playwright
-    lock = os.open(_runner_lock_path(), os.O_CREAT | os.O_RDWR)
+    lock = os.open(_runner_lock_path(headless), os.O_CREAT | os.O_RDWR)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return                                  # another runner is alive and will pick the queued runs up
     os.makedirs(DATA_DIR, exist_ok=True)
-    os.makedirs(PROFILE_DIR, exist_ok=True)
+    profile_dir = PROFILE_DIR_HEADLESS if headless else PROFILE_DIR
+    os.makedirs(profile_dir, exist_ok=True)
     first = None
     for _ in range(40):
-        q = _queued()
+        q = _queued(headless)
         if q:
             first = q[0]
             break
@@ -536,34 +631,36 @@ def serve():
     tabs: Dict[int, _Tab] = {}
     closed = {"v": False}
     with sync_playwright() as pw:
-        kw = dict(channel="chrome", headless=bool(first["headless"]), ignore_default_args=["--enable-automation"],
+        kw = dict(channel="chrome", headless=headless or FORCE_HEADLESS, ignore_default_args=["--enable-automation"],
                   args=["--disable-blink-features=AutomationControlled",
                         # Many tabs are filled while hidden; stop Chrome from throttling their timers.
                         "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
                         "--disable-backgrounding-occluded-windows"])
-        if os.getenv("SIEVE_CDP_PORT"):      # tests only: lets a harness click Submit like a human would
+        if os.getenv("SIEVE_CDP_PORT") and not headless:      # tests only (the review window is the one a human acts in): lets a harness click Submit like a human would
             kw["args"].append(f"--remote-debugging-port={os.environ['SIEVE_CDP_PORT']}")
-        if first["headless"]:
+        if headless or FORCE_HEADLESS:
             kw["viewport"] = {"width": 1366, "height": 1000}
         else:
             kw["no_viewport"] = True
         if first["record"]:
             kw["record_video_dir"] = os.path.join(DATA_DIR, f"run_{first['id']}_video")
             kw["record_video_size"] = {"width": 1280, "height": 800}
-        ctx = pw.chromium.launch_persistent_context(PROFILE_DIR, **kw)
+        ctx = pw.chromium.launch_persistent_context(profile_dir, **kw)
         ctx.on("close", lambda *_: closed.update(v=True))
         ctx.expose_binding(binding, _make_gm(state))
         ctx.add_init_script(build_init_script(binding, list(LOCAL_HOSTS)))
-        idle_since, notified, deadline = None, True, time.time() + 24 * 3600
+        idle_since, notified, deadline, batch_since = None, True, time.time() + 24 * 3600, _now()
         try:
             while not closed["v"] and time.time() < deadline:
-                for row in _queued():
+                for row in (_queued(headless) if time.time() < deadline - 300 else []):
                     if not _claim(row["id"]):
                         continue
                     blank = [p for p in ctx.pages if not p.is_closed() and p.url == "about:blank"]
                     page = blank[0] if blank and not tabs else ctx.new_page()
                     state["page_run"][page] = row["id"]
-                    tab = tabs[row["id"]] = _Tab(row["id"], page, row["job_id"])
+                    tab = tabs[row["id"]] = _Tab(row["id"], page, row["job_id"], headless)
+                    if notified:
+                        batch_since = _now()
                     notified = False
                     _warm(row["job_id"])
                     try:
@@ -572,6 +669,9 @@ def serve():
                         set_run(row["id"], status="failed", message=f"Could not open the page: {str(e).splitlines()[0]}")
                         _close(page)
                         tabs.pop(row["id"], None)
+                    else:
+                        if not headless and row.get("parent_id"):
+                            _raise_tab(page)         # you asked to review this one: put it in front of you
                 for tab in list(tabs.values()):
                     try:
                         if not _tick(tab, state, ctx):
@@ -581,15 +681,15 @@ def serve():
                         set_run(tab.id, status="failed", message=f"{type(e).__name__}: {e}")
                         _close(tab.page)
                         tabs.pop(tab.id, None)
-                if tabs and not notified and not _queued() and all(t.phase in ("asking", "ready") or t.done_at for t in tabs.values()):
-                    _notify(tabs)
+                if not notified and headless and not _queued(headless) and not any(t.phase == "load" for t in tabs.values()):
+                    _notify(batch_since)
                     notified = True
-                if not tabs and not _queued():
+                if not tabs and not _queued(headless) and headless:
                     idle_since = idle_since or time.time()
                     if time.time() - idle_since > 15:
                         break
                 else:
-                    idle_since = None
+                    idle_since = None          # the review window stays until you close Chrome
                 time.sleep(0.7)
         finally:
             for tid in list(tabs):
@@ -622,52 +722,89 @@ def _display_env() -> Dict[str, str]:
     return env
 
 
-def ensure_runner():
+def ensure_runner(headless: bool = True):
     """Start the runner if it isn't running. Detached via systemd-run so that neither restarting the board nor the
     daily crawl service finishing closes the Chrome window you are reviewing in."""
     import shutil
-    if runner_alive():
+    if runner_alive(headless):
         return
     os.makedirs(LOGS_DIR, exist_ok=True)
     log = os.path.join(LOGS_DIR, "autopilot.log")
     env = {**_display_env(), "SIEVE_API": _api_base(), "PYTHONUNBUFFERED": "1"}
     env.update({k: v for k, v in os.environ.items() if k.startswith("SIEVE_") and k != "SIEVE_API"})
-    cmd = [sys.executable, "-m", "assist.autopilot", "--serve"]
+    cmd = [sys.executable, "-m", "assist.autopilot", "--serve"] + ([] if headless else ["--visible"])
     if shutil.which("systemd-run") and not os.getenv("SIEVE_NO_SYSTEMD_RUN"):
-        sd = ["systemd-run", "--user", "--collect", "--quiet", f"--unit=sieve-autopilot-{int(time.time())}",
+        sd = ["systemd-run", "--user", "--collect", "--quiet", f"--unit=sieve-autopilot-{'bg' if headless else 'view'}-{int(time.time())}",
               f"--working-directory={ROOT}", "-p", f"StandardOutput=append:{log}", "-p", f"StandardError=append:{log}"]
         for k, v in env.items():
             sd += ["--setenv", f"{k}={v}"]
         if subprocess.run(sd + cmd, capture_output=True, text=True).returncode == 0:
             return
-    subprocess.Popen(cmd, cwd=ROOT, env={**os.environ, **env}, stdout=open(log, "a"), stderr=subprocess.STDOUT, start_new_session=True)
+    with open(log, "a") as lf:
+        subprocess.Popen(cmd, cwd=ROOT, env={**os.environ, **env}, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
 
 
-def _insert_run(conn, job_id, url, title, company, headless=False, record=False) -> int:
+def _insert_run(conn, job_id, url, title, company, headless=False, record=False, parent_id=None) -> int:
     now = _now()
-    return conn.execute("INSERT INTO apply_runs (job_id, url, title, company, status, message, headless, record, started_at, updated_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (job_id, url, title, company, "queued", "Queued — opening in Chrome…", int(headless), int(record), now, now)).lastrowid
+    msg = "Queued — filling in the background…" if headless else "Queued — opening in Chrome…"
+    return conn.execute("INSERT INTO apply_runs (job_id, url, title, company, status, message, headless, record, parent_id, started_at, updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (job_id, url, title, company, "queued", msg, int(headless), int(record), parent_id, now, now)).lastrowid
 
 
-def start(job_id: Optional[str], url: str, title: str = "", company: str = "", headless: bool = False,
+def start(job_id: Optional[str], url: str, title: str = "", company: str = "", headless: Optional[bool] = None,
           record: bool = False) -> Dict:
+    from assist.apply_urls import support_level
+    if headless is None:                  # one-page forms fill in the background; sign-in sites need you in a window
+        headless = support_level(url) == "full"
     if not url_allowed(url):
         raise ValueError("Autopilot only runs on supported application sites (Greenhouse, Lever, Ashby, Workday, …).")
-    for r in active_runs():
-        if (job_id and r["job_id"] == job_id) or r["url"] == url:
-            raise RuntimeError(f"Autopilot already has “{r['title'] or r['url'][:50]}” open. Find it on the Autopilot tab.")
+    active_runs()                          # reap dead runs first (this writes, so it cannot be inside the transaction below)
+    marks = ",".join("?" * len(ACTIVE))
     with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")    # check + insert as one step: a double click must not create two runs
+        dup = conn.execute(f"SELECT title, url FROM apply_runs WHERE status IN ({marks}) AND ((? IS NOT NULL AND job_id = ?) OR url = ?)",
+                           (*ACTIVE, job_id, job_id, url)).fetchone()
+        if dup:
+            conn.rollback()
+            raise RuntimeError(f"Autopilot already has “{dup['title'] or dup['url'][:50]}” open. Find it on the Today page.")
         rid = _insert_run(conn, job_id, url, title, company, headless, record)
         conn.commit()
-    ensure_runner()
+    ensure_runner(headless)
     return get_run(rid)
 
 
+def review(run_id: int) -> Dict:
+    """Review button. A background (headless) fill is reopened in a visible Chrome window, filled again from your
+    saved answers and cached drafts, and raised in front of you. A run already in a window is just brought forward."""
+    marks = ",".join("?" * len(ACTIVE))
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        r = conn.execute("SELECT * FROM apply_runs WHERE id = ?", (run_id,)).fetchone()
+        r = dict(r) if r else None
+        if r and r["status"] == "cancelled":                       # a second click on the run we just replaced
+            child = conn.execute(f"SELECT id FROM apply_runs WHERE parent_id = ? AND status IN ({marks}) ORDER BY id DESC", (run_id, *ACTIVE)).fetchone()
+            if child:
+                conn.rollback()
+                return {"ok": request_focus(child["id"]), "mode": "focus", "run": get_run(child["id"])}
+        if not r or r["status"] not in ACTIVE:
+            conn.rollback()
+            return {"ok": False, "error": "That application is no longer open. Press f on the job to start it again."}
+        if not r["headless"]:
+            conn.rollback()
+            return {"ok": request_focus(run_id), "mode": "focus", "run": r}
+        new_id = _insert_run(conn, r["job_id"], r["url"], r["title"], r["company"], headless=False, parent_id=run_id)
+        conn.execute("UPDATE apply_runs SET status = 'cancelled', message = ?, updated_at = ? WHERE id = ?",
+                     ("Reopened in a Chrome window for your review.", _now(), run_id))      # the background tab closes itself
+        conn.commit()
+    ensure_runner(False)
+    return {"ok": True, "mode": "opened", "run": get_run(new_id)}
+
+
 def request_focus(run_id: int) -> bool:
-    """Ask the runner to bring this run's Chrome tab to the front. False if the tab is gone."""
+    """Ask the visible runner to bring this run's Chrome tab to the front. False if the tab is gone."""
     r = get_run(run_id)
-    if not r or r["status"] not in ACTIVE or not runner_alive():
+    if not r or r["status"] not in ACTIVE or r["headless"] or not runner_alive(False):
         return False
     with _conn() as conn:
         conn.execute("UPDATE apply_runs SET focus = 1 WHERE id = ?", (run_id,))
@@ -725,7 +862,7 @@ def _ensure_server():
             time.sleep(1)
 
 
-def enqueue_batch(n: int, headless: bool = False) -> List[Dict]:
+def enqueue_batch(n: int, headless: bool = True) -> List[Dict]:
     """Queue the top n jobs; they become tabs in one Chrome. Queued jobs move from Inbox to Saved."""
     from db.storage import JobStorage
     _ensure_server()
@@ -738,7 +875,7 @@ def enqueue_batch(n: int, headless: bool = False) -> List[Dict]:
     for j in picks:
         storage.set_status_exact(j["id"], "pending")
     if picks:
-        ensure_runner()
+        ensure_runner(headless)
     return picks
 
 
@@ -761,5 +898,5 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("--serve", action="store_true")
-    ap.parse_args()
-    serve()
+    ap.add_argument("--visible", action="store_true", help="the review window (headed) instead of the background filler")
+    serve(headless=not ap.parse_args().visible)

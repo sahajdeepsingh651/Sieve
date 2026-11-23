@@ -37,12 +37,8 @@ WEB_DIR = os.path.join(ROOT, "web")
 
 storage = JobStorage(DB_PATH)
 
-# A job is "live" when its company's latest successful crawl saw it.
-LIVE_SQL = """
-    j.last_seen_at IS NOT NULL AND (
-        c.last_success_at IS NULL OR j.last_seen_at >= c.last_success_at
-    )
-"""
+# A job is "live" when its source's latest complete crawl saw it (one shared definition: db.storage.LIVE_SQL).
+from db.storage import LIVE_SQL        # noqa: E402
 
 LIST_COLUMNS = """
     j.id, j.company, j.title, j.url, j.location, j.discovered_at, j.posted_at, j.score, j.tier,
@@ -51,7 +47,7 @@ LIST_COLUMNS = """
 """.format(live=LIVE_SQL)
 
 
-USERSCRIPT_VERSION = "1.3.0"
+USERSCRIPT_VERSION = "1.4.0"
 
 
 def job_for_url(url: str):
@@ -120,9 +116,9 @@ _prefs_lock = threading.Lock()
 
 def apply_prefs(new_prefs=None, reset=False) -> dict:
     """Save preferences, re-rank every job, report what changed. Refuses while a crawl is writing."""
-    from analyzer.rescore import rescore_all
+    from analyzer.rescore import rescore_all, crawl_lock_held
     from analyzer.scorer import JobScorer
-    if crawler.state()["running"]:
+    if crawler.state()["running"] or crawl_lock_held():     # the board's own crawl, or the daily one (holds data/crawl.lock)
         raise RuntimeError("A crawl is running; try again when it finishes.")
     if not _prefs_lock.acquire(blocking=False):
         raise RuntimeError("Already re-ranking; wait a few seconds.")
@@ -130,7 +126,7 @@ def apply_prefs(new_prefs=None, reset=False) -> dict:
         before = pipeline_counts()
         t0 = datetime.now()
         saved = prefs_mod.reset_prefs() if reset else prefs_mod.save_prefs(new_prefs)
-        rescore_all(storage, JobScorer(prefs=saved))
+        rescore_all(storage, JobScorer())      # built from the saved prefs: same tier cut-offs as the crawl and `main.py rescore`
         return {"prefs": saved, "before": before, "after": pipeline_counts(),
                 "seconds": round((datetime.now() - t0).total_seconds(), 1)}
     finally:
@@ -139,7 +135,7 @@ def apply_prefs(new_prefs=None, reset=False) -> dict:
 
 def prefs_payload() -> dict:
     p = prefs_mod.get_prefs()
-    return {"prefs": p, "derived": prefs_mod.derive(p["years"]),
+    return {"prefs": p, "derived": prefs_mod.derive(p["years"], p.get("staff")),
             "library": list(prefs_mod.SKILL_LIBRARY),
             "roles": [{"key": k, "label": v[0], "hint": v[2]} for k, v in prefs_mod.ROLE_FAMILIES.items()],
             "cities": [{"key": k, "label": v[0]} for k, v in prefs_mod.CITIES.items()],
@@ -159,9 +155,9 @@ class CrawlRunner:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 return False
-            log = open(os.path.join(LOGS_DIR, "web_crawl.log"), "a")
-            self.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "main.py"), "run"],
-                                         cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            with open(os.path.join(LOGS_DIR, "web_crawl.log"), "a") as log:      # the child keeps its own copy of the handle
+                self.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "main.py"), "run"],
+                                             cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             self.started_at = datetime.now().isoformat(timespec="seconds")
             return True
 
@@ -289,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {
             "version": USERSCRIPT_VERSION,
             "profile": prof.get_profile(),
-            "answers": prof.get_answers(),
+            "answers": {**prof.get_answers(), **(autopilot.job_answers(job["id"]) if job else {})},    # job-specific wins
             "job": {k: job[k] for k in ("id", "title", "company", "status")} if job else None,
         })
 
@@ -418,7 +414,9 @@ class Handler(BaseHTTPRequestHandler):
                 learned = prof.learn_answers(payload.get("fields") or [])
                 job = job_for_url(payload.get("url", ""))
                 marked = None
-                if job and job["status"] not in ("applied", "interviewing", "offer"):
+                # final=false: you clicked Submit (learn the answers only). final=true (or absent, older scripts): the
+                # site accepted the form, so the job is Applied.
+                if job and payload.get("final", True) is not False and job["status"] not in ("applied", "interviewing", "offer"):
                     marked = storage.set_status_exact(job["id"], "applied").status
                 logger.info("Submission captured: %s (learned %d answers)", job["id"] if job else payload.get("url"), learned)
                 return self._send(200, {"ok": True, "learned": learned, "job": job and job["id"], "status": marked})
@@ -427,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
                 url = apply_url(job["company"], job["url"]) if job else payload.get("url", "")
                 try:
                     run = autopilot.start(job["id"] if job else None, url, job["title"] if job else "", job["company"] if job else "",
-                                          headless=bool(payload.get("headless")), record=bool(payload.get("record")))
+                                          headless=payload["headless"] if "headless" in payload else None, record=bool(payload.get("record")))
                 except ValueError as e:
                     return self._send(400, {"error": str(e)})
                 except RuntimeError as e:
@@ -443,11 +441,11 @@ class Handler(BaseHTTPRequestHandler):
                     llm.warm_company_context(job)
                 return self._send(200, {"ok": bool(job)})
             if path == "/api/autopilot/batch":
-                picks = autopilot.enqueue_batch(max(1, min(25, int(payload.get("n") or 10))), headless=bool(payload.get("headless")))
+                picks = autopilot.enqueue_batch(max(1, min(25, int(payload.get("n") or 10))), headless=payload.get("headless", True))
                 return self._send(202, {"queued": [{"company": j["company"], "title": j["title"], "run_id": j["run_id"]} for j in picks]})
             if path == "/api/autopilot/answer":
                 ok = autopilot.answer_question(int(payload.get("id", 0)), payload.get("answer"), bool(payload.get("skip")))
-                return self._send(200 if ok else 409, {"ok": ok})
+                return self._send(200 if ok else 409, {"ok": ok, **({} if ok else {"error": "That question is already answered or its tab is gone."})})
             if path == "/api/mail/connect":
                 try:
                     mail.connect_account(payload.get("user", ""), payload.get("app_password", ""))
@@ -465,8 +463,10 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=mail.mark_seen, daemon=True).start()   # Gmail round trip: don't block the page
                 return self._send(200, {"ok": True})
             if path == "/api/autopilot/focus":
-                ok = autopilot.request_focus(int(payload.get("run", 0)))
-                return self._send(200 if ok else 409, {"ok": ok})
+                res = autopilot.review(int(payload.get("run", 0)))
+                if not res["ok"] and not res.get("error"):
+                    res["error"] = "That Chrome tab is closed. Press f on the job to open it again."
+                return self._send(200 if res["ok"] else 409, res)
             if path == "/api/autopilot/stop":
                 return self._send(200, {"ok": autopilot.stop(int(payload.get("run", 0)))})
             if path == "/api/status":
