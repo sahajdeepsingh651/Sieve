@@ -55,6 +55,7 @@ COMPANIES: List[CompanyConfig] = [
     CompanyConfig(name="ZS Associates", crawler_type="linkedin", endpoint_or_slug="5240", weight_multiplier=1.15),
     CompanyConfig(name="ProcDNA", crawler_type="linkedin", endpoint_or_slug="34747172", weight_multiplier=1.2),
     CompanyConfig(name="Increff", crawler_type="zoho", endpoint_or_slug="increff", weight_multiplier=1.2),
+    CompanyConfig(name="AMD", crawler_type="jibe", endpoint_or_slug="careers.amd.com", weight_multiplier=1.0),
     CompanyConfig(name="SolarWinds", crawler_type="greenhouse", endpoint_or_slug="solarwinds", weight_multiplier=1.15),
     CompanyConfig(name="Headout", crawler_type="ashby", endpoint_or_slug="headout", weight_multiplier=1.2),
     CompanyConfig(name="Sophos", crawler_type="ashby", endpoint_or_slug="sophos", weight_multiplier=1.15),

@@ -16,3 +16,19 @@ logs/
 reports/
 *.db-wal
 *.db-shm
+
+# --- secrets / local state (audit 2026-12-01) ---
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+.aider*
+*.py[cod]
+venv/
+*.log
+*.local.toml
+warm-start.md

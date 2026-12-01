@@ -23,6 +23,7 @@ from crawlers.workable import WorkableCrawler
 from crawlers.keka import KekaCrawler
 from crawlers.zoho import ZohoRecruitCrawler
 from crawlers.icims import ICIMSCrawler
+from crawlers.jibe import JibeCrawler
 
 CRAWLER_MAP = {
     "greenhouse": GreenhouseCrawler,
@@ -47,6 +48,7 @@ CRAWLER_MAP = {
     "keka": KekaCrawler,
     "zoho": ZohoRecruitCrawler,
     "icims": ICIMSCrawler,
+    "jibe": JibeCrawler,
 }
 
 def get_crawler(config: CompanyConfig) -> Optional[BaseCrawler]:
